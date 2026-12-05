@@ -16,6 +16,16 @@ import { defaultXpTable } from '../engine/xp.js';
 const gd = createGameData(JSON.parse(readFileSync(new URL('../data/companion-data.json', import.meta.url), 'utf8')));
 const method = (key) => gd.methodByKey.get(key) ?? assert.fail(`missing method ${key}`);
 const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${a} !~ ${b}`);
+// Trap attempts per catch when each miss adds `bonus` to the chance (ActiveHuntingAnimal.AddOrUpdateFailBonus:
+// the trap's FailBonuses times the misses so far). With no bonus it's 1 / chance.
+const trapAttempts = (chance, bonus = 0) => {
+  let attempts = 0;
+  for (let k = 0, miss = 1; miss > 1e-12 && k < 10_000; k++) {
+    attempts += miss;
+    miss *= 1 - Math.min(1, chance + k * bonus);
+  }
+  return attempts;
+};
 
 test('experience curve matches the game', () => {
   assert.equal(defaultXpTable.xpForLevel(1), 0);
@@ -321,7 +331,10 @@ test('hunting and astrology rates follow the action code', () => {
   const p = m.trackChance;
   const q = m.trapChance;
   const track = (m.trackInterval.min + m.trackInterval.max) / 2;
-  const expected = m.surveyInterval * (p + 2 * (1 - p) * p + 3 * (1 - p) ** 2) + ((m.steps.min + m.steps.max) / 2) * track + (m.trapInterval.min + m.trapInterval.max) / 2 / q + ((1 - q) / q) * m.steps.min * track;
+  // The basic trap: since 0.11.8 each miss makes the next attempt 2% likelier.
+  const attempts = trapAttempts(q, m.traps[0].failBonus);
+  assert.ok(m.traps[0].failBonus > 0 && attempts < 1 / q);
+  const expected = m.surveyInterval * (p + 2 * (1 - p) * p + 3 * (1 - p) ** 2) + ((m.steps.min + m.steps.max) / 2) * track + ((m.trapInterval.min + m.trapInterval.max) / 2) * attempts + (attempts - 1) * m.steps.min * track;
   close(r.msPerCycle, expected);
   // A level 1 journal: the catch's size and weight average 0.91 of the animal's, and XP scales with them.
   close(r.xpPerHour, m.xp * 0.91 * (3_600_000 / expected));
@@ -626,7 +639,7 @@ test('hunting uses up a trap per attempt; better traps save some and improve aft
     const r = computeRates(gd, lizard, 99, { bonuses: [] });
     const q = lizard.trapChance;
     const catchesPerHour = r.cyclesPerHour;
-    close(r.inputs.find((i) => i.item === basic.item).perHour, catchesPerHour / q); // 1/q attempts per catch, none saved
+    close(r.inputs.find((i) => i.item === basic.item).perHour, catchesPerHour * trapAttempts(q, basic.failBonus)); // every attempt's trap, none saved
     gd.player = { owned: { [fortified.item]: 100 }, toolbelts: {} };
     const f = computeRates(gd, lizard, 99, { bonuses: [] });
     const used = f.inputs.find((i) => i.item === fortified.item).perHour / f.cyclesPerHour;

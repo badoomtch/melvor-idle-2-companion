@@ -64,6 +64,24 @@ test('aggregates bank stacks across tabs, and counts empty placeholders as used 
   assert.deepEqual(save.bank.kept, ['MelvorBase:OakLog'], 'stacks that stay as placeholders when they run out');
 });
 
+test('reads 0.11.8 saves, whose bank tabs can have an icon item', () => {
+  const save = parseSave(buildSave({
+    version: 33,
+    skills: { Mining: lvl(12) },
+    bank: {
+      tabs: [
+        { label: 'Ores', icon: 'MelvorBase:CopperOre', stacks: [{ item: 'MelvorBase:CopperOre', qty: 40 }] },
+        { label: '', stacks: [{ item: 'MelvorBase:OakLog', qty: 7 }] },
+      ],
+    },
+  }));
+  assert.deepEqual(save.warnings, []);
+  assert.equal(save.newerThanSupported, false);
+  assert.deepEqual(save.bank.items, { 'MelvorBase:CopperOre': 40, 'MelvorBase:OakLog': 7 });
+  assert.equal(save.bank.tabs, 2);
+  assert.equal(save.skills.Mining.level, 12);
+});
+
 test('reads which Agility path is running and which one each course has picked', () => {
   const course = (id, paths, picked) => (c) => c.str(`MelvorBase:${id}`).region((r) => {
     r.i32(paths.length);

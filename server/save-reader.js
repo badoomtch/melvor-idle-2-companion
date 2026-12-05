@@ -18,8 +18,10 @@ import { defaultXpTable } from '../engine/xp.js';
 // to the header's total level. Its journal and technique formulas also give the levels 0.11.4 saves
 // stored. 0.11.6 alpha.1 (17 Nov 2026) writes 31, checked the same way: 30 (Alpha0_11_5_4) adds a
 // "first time" flag after the Agility, Astrology and Herblore entities' components, which nothing here
-// reads, and 31 (Alpha0_11_5_5) changes no layout.
-export const SaveVersion = { Alpha0_4_4: 1, Localization: 9, Alpha0_8_0: 13, Alpha0_8_3: 15, Alpha0_9_0: 16, Alpha0_11_0: 24, Alpha0_11_1: 25, Alpha0_11_1_1: 26, Alpha0_11_5: 29, LatestVerified: 31 };
+// reads, and 31 (Alpha0_11_5_5) changes no layout. 0.11.8 alpha.1 (26 Nov 2026) writes 33: 32
+// (Alpha0_11_7) gives each bank tab an optional icon item, read below; 33 (Alpha0_11_8) adds an area to
+// each enemy's loot history and a mini-map flag at the end of Astrology's action, neither read here.
+export const SaveVersion = { Alpha0_4_4: 1, Localization: 9, Alpha0_8_0: 13, Alpha0_8_3: 15, Alpha0_9_0: 16, Alpha0_11_0: 24, Alpha0_11_1: 25, Alpha0_11_1_1: 26, Alpha0_11_5: 29, Alpha0_11_7: 32, Alpha0_11_8: 33, LatestVerified: 33 };
 
 export class SaveFormatError extends Error {}
 
@@ -201,6 +203,8 @@ function readBank(region, version) {
         r.str();
       }
     }
+    // From 0.11.7 a tab can show an item as its icon (BankTabInventory._iconItem).
+    if (version >= SaveVersion.Alpha0_11_7 && r.bool()) r.str();
   }
   return { items, stacks, tabs, empty, kept };
 }

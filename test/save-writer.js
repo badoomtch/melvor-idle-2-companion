@@ -75,6 +75,11 @@ function writeBank(w, bank, version) {
       w.i32((tab.tags ?? []).length);
       for (const t of tab.tags ?? []) w.bool(!!t.isProduct).bool(!!t.isIngredient).str(t.id);
     }
+    // From 0.11.7 (32): the item the tab shows as its icon, if one is picked.
+    if (version >= 32) {
+      w.bool(!!tab.icon);
+      if (tab.icon) w.str(tab.icon);
+    }
   }
   // Locked items, default item tabs, custom sort order: the reader stops before these.
   w.i32(0).i32(0).i32(0);

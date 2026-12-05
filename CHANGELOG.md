@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Updated for Melvor Idle 2 0.11.8 (alpha.1).**
+  - **Your bank reads again.** From 0.11.7 a bank tab can show an item as its icon, and the companion couldn't read past it, so it saw an empty bank: plans, supplies and stock-ups worked as if you owned nothing. Saves from 0.11.7 and 0.11.8 are now checked on a real save: no warnings, every bank item known, and the levels add up to the game's total level.
+  - **Hunting is about 5% faster.** Basic traps now get +2% catch chance after each miss, as the better traps already did, so they take fewer attempts and fewer traps per catch.
+  - **Shop:** a new +50 Bank Slots for 5M GP, once you've finished Kraken's Domain 10 times.
+  - **Thieving:** a new distraction, Coal Miner: mine 20,000 Coal for 5% less perception from Keltesta Mining Town's targets.
+  - **Mastery Guild:** Cooking rank 3 adds +30 Cooking proficiency, and two Beastcrafting tasks count the Striped Cape. Super Runecrafting Potion P2-B now needs 20,000 P1-A brewed (was 11,000).
+  - **Combat:** Sharp Spin now gives Sharp Skin to whoever uses it, not to its target.
+  - **Pictures** for the Novice, Intermediate and Elite skilling outfits, the Ammo Packs and the Agility cheat sheets.
 - **The companion has its own logo** in the top bar and the browser tab: a gold take on the game's castle M, with red swords, in place of the game's own logo. The Windows program has it as its icon too, in place of Node's.
 - **Settings is split into four tabs instead of one long page.**
   - **General:** your levels, where saves are read from, and appearance.

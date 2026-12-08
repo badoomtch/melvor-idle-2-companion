@@ -255,7 +255,7 @@ test('reads Mastery Guild task states and item statistics from a skill', () => {
   ]];
   const save = parseSave(buildSave({ version: 27, skills: { Attack: lvl(5) }, extraEntities: [crafting] }));
   assert.deepEqual(save.mastery.Crafting, {
-    CraftingTask1: { goalComplete: null, triggerMet: false },
+    CraftingTask1: { goalComplete: null, triggerMet: false, noGoal: true },
     CraftingTask9: { goalComplete: true, goalProgress: 200, triggerMet: true },
   });
   assert.deepEqual(save.statistics, { CraftingActions: 12, CraftingItemGained: { Topaz: 400 } });

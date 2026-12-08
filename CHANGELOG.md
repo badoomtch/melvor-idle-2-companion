@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Mastery Guild "get an item" tasks count the way the game does.** Tasks like "Get 1 Bandit Gloves" are saved with no progress: the game counts them from how many of the item that skill has ever given you. The companion read them as never started, so it kept asking you to get items you already had, and showed lower ranks than the game. On a real save Thieving now shows Apprentice Thief with 39 points, and 8, 11 and 3 tasks done in the first three categories, exactly as the game does; before, it showed 15 points. Rank bonuses, plans and the Mastery page all follow. Any goal whose saved progress has reached its target also counts as complete, as the game treats it.
+
 ## 0.4.7
 
 ### Changed

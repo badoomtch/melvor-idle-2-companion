@@ -7,7 +7,7 @@
 import { hoursToLevel, obtain, producerIndex } from './advisor.js';
 import { styleOfStance, weaponStyles } from './combat.js';
 import { combatLevel } from './lookup.js';
-import { masteryStatus, taskDone } from './mastery.js';
+import { goalMet, goalProgress, masteryStatus, taskDone } from './mastery.js';
 import { idleDanger } from './idle-danger.js';
 import { computeRates } from './rates.js';
 
@@ -199,11 +199,12 @@ export function masteryPlan(gd, save, levels, { bank = null, fights = null, inde
     const open = [];
     for (const task of gd.raw.mastery[skill].tasks) {
       const s = saved[task.id] ?? saved[localId(task.id)];
-      if (taskDone(gd, task, s, { save, levels })) continue;
+      const ctx = { save, levels, skill };
+      if (taskDone(gd, task, s, ctx)) continue;
       const row = { task, points: task.points, hours: 0, parts: [], key: null };
       // The goal: what's left at the best rate you have now.
-      if (task.goal && !s?.goalComplete) {
-        const progress = Math.min(task.goal.max, s?.goalProgress ?? 0);
+      if (!goalMet(task, s, ctx)) {
+        const progress = goalProgress(task, s, ctx);
         let t = timeGoal(gd, task.goal, task.goal.max - progress, { levels, stock, index: getIndex, fights });
         // Locked behind a skilling level: the time to get there (a long way off, so as if you had the
         // materials), then the task at that level.

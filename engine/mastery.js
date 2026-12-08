@@ -61,8 +61,25 @@ export function conditionMet(gd, condition, { save, levels }) {
   }
 }
 
+// A task's goal progress as the game counts it, at most the target (null for a task with no goal).
+// Most goals save their progress, and saved progress at the target counts as complete
+// (ActiveGoal.ReadFrom). "Gain an item" goals (ActionGainItem: every "Get 1 Bandit Gloves" task) are
+// saved with no progress at all: the game counts them from how many of the item that skill has ever
+// given you (its <Skill>ItemGained statistic). On a real save that gives exactly the points and the
+// tasks per category the game's Mastery Guild shows; the saved progress alone gives far fewer.
+export function goalProgress(task, saved, { save, skill } = {}) {
+  if (!task.goal) return null;
+  const max = task.goal.max;
+  if (saved?.goalComplete) return max;
+  if (task.goal.type === 'ActionGainItem' && saved?.noGoal) return Math.min(max, statValue(save?.statistics, `${skill}ItemGained`, task.goal.item));
+  return Math.min(max, saved?.goalProgress ?? 0);
+}
+
+export const goalMet = (task, saved, ctx) => !task.goal || !!saved?.goalComplete || goalProgress(task, saved, ctx) >= task.goal.max;
+
+// `ctx`: { save, levels, skill } (the skill whose Mastery Guild the task is in).
 export function taskDone(gd, task, saved, ctx) {
-  if (task.goal && !saved?.goalComplete) return false;
+  if (!goalMet(task, saved, ctx)) return false;
   if (task.trigger && !saved?.triggerMet) return false;
   if (task.condition && conditionMet(gd, task.condition, ctx) !== true) return false;
   return true;
@@ -78,7 +95,7 @@ export function masteryStatus(gd, save, levels) {
     let done = 0;
     for (const task of def.tasks) {
       total += task.points;
-      if (taskDone(gd, task, saved[task.id] ?? saved[localId(task.id)], { save, levels })) {
+      if (taskDone(gd, task, saved[task.id] ?? saved[localId(task.id)], { save, levels, skill })) {
         points += task.points;
         done++;
       }

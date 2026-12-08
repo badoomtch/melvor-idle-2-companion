@@ -324,6 +324,8 @@ function readPrayers(region) {
 
 // MasteryGuildComponent: the selected category, then each task's state (ActiveMasteryGuildTask):
 // bool has goal, [goal id, region: double progress, bool complete, bool active], bool trigger met.
+// "No goal" means the game has no goal for that task, which its CheckIfMet counts as met: every
+// "gain an item" task (ActionGainItem) is saved that way in 0.11.x, so those are done in the game.
 function readMasteryGuild(region) {
   const r = region;
   optionalId(r);
@@ -332,7 +334,8 @@ function readMasteryGuild(region) {
     const id = localId(r.str());
     const t = r.region();
     const task = { goalComplete: null, triggerMet: false };
-    if (t.bool()) {
+    if (!t.bool()) task.noGoal = true;
+    else {
       t.str();
       const goal = t.region();
       const progress = goal.f64();

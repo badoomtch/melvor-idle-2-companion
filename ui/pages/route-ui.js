@@ -22,7 +22,7 @@ export const currentMethodKey = (ctx) => (ctx.save && ctx.state.levelSource === 
 export function routeFor(ctx) {
   const { gd } = ctx;
   const current = currentMethodKey(ctx);
-  const read = (locked) => ({ ...routeProgress(gd, locked, { levels: ctx.levels, xp: ctx.xp, bank: ctx.stock, current, mastery: ctx.save?.mastery ?? null, room: bankRoom(ctx.gd, ctx.save) }), madeAt: locked.madeAt, why: locked.why ?? null, kept: !!locked.kept, speed: locked.speed ?? null });
+  const read = (locked) => ({ ...routeProgress(gd, locked, { levels: ctx.levels, xp: ctx.xp, bank: ctx.stock, current, mastery: ctx.save?.mastery ?? null, statistics: ctx.save?.statistics ?? null, room: bankRoom(ctx.gd, ctx.save) }), madeAt: locked.madeAt, why: locked.why ?? null, kept: !!locked.kept, speed: locked.speed ?? null });
   const kept = ctx.state.levelSource === 'save' && ctx.save && ctx.state.plan?.id === ctx.save.id ? ctx.state.plan : null;
   if (kept) return read({ ...kept, kept: true });
   return read(memo('route', saveKey(ctx), () => lockRoute(planRoute(gd, { levels: ctx.levels, xp: ctx.xp, bank: ctx.stock, current }))));

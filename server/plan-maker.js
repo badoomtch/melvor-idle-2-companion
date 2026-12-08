@@ -17,7 +17,7 @@ export function planInputs(gd, save, { useBonuses = true } = {}) {
   gd.playerBonuses = useBonuses ? playerBonuses(gd, save) : null;
   const levels = Object.fromEntries(Object.entries(save.skills).map(([k, s]) => [k, s.level]));
   const xp = Object.fromEntries(Object.entries(save.skills).map(([k, s]) => [k, s.xp]));
-  return { levels, xp, bank: gd.player.owned, mastery: save.mastery ?? null, current: currentActivity(gd, save.header, levels)?.method?.key ?? null,
+  return { levels, xp, bank: gd.player.owned, mastery: save.mastery ?? null, statistics: save.statistics ?? null, current: currentActivity(gd, save.header, levels)?.method?.key ?? null,
     bankItems: save.bank?.items ?? {}, room: bankRoom(gd, save) ?? { items: {}, free: bankCapacity(gd, save).free } };
 }
 

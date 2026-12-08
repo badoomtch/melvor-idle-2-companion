@@ -6,6 +6,7 @@
 // step stays done, even when a later step uses up what it made. Isomorphic.
 import { minEach, obtain, producerIndex } from './advisor.js';
 import { fightData, fightMethod } from './fight-method.js';
+import { goalProgress } from './mastery.js';
 import { computeRates } from './rates.js';
 
 // The route as plain data to keep between autosaves: methods by key.
@@ -58,6 +59,7 @@ export function lockRoute(route, { madeAt = Date.now(), speed = null } = {}) {
  * Where you are on a locked route, from your save.
  * @param current key of the method you're doing in the game
  * @param mastery the save's Mastery Guild task states (save.mastery), for Mastery task steps
+ * @param statistics the save's statistics, for "gain an item" Mastery tasks, which count from them
  * @param room { items: what's in the bank itself, free: free bank slots, empty: items with an empty placeholder },
  *   to warn when the plan's new items won't fit
  * @returns { legs: [{ skill, from, to, unlocks, hours, at, steps, done }], step (what to do now), finished,
@@ -65,7 +67,7 @@ export function lockRoute(route, { madeAt = Date.now(), speed = null } = {}) {
  *   left in the route makes), newlyDone: step ids done since the last check }; each step adds
  *   { method, done, on, left: { actions, qty, hours } } — `left` is what's still to do.
  */
-export function routeProgress(gd, locked, { levels, xp, bank, current = null, mastery = null, room = null }) {
+export function routeProgress(gd, locked, { levels, xp, bank, current = null, mastery = null, statistics = null, room = null }) {
   const done = new Set(locked.done);
   const newlyDone = [];
   let broken = false;
@@ -84,7 +86,10 @@ export function routeProgress(gd, locked, { levels, xp, bank, current = null, ma
         // A Mastery task: what its goal still needs, from the save.
         const t = saved.task;
         const s = mastery?.[t.skill]?.[t.id] ?? mastery?.[t.skill]?.[String(t.id).split(':').pop()];
-        const progress = s?.goalComplete ? t.of : Math.min(t.of, s?.goalProgress ?? t.done);
+        // As the game counts it (goalProgress: "gain an item" tasks count from the skill's statistics).
+        const task = gd.raw.mastery?.[t.skill]?.tasks.find((x) => x.id === t.id || String(x.id).split(':').pop() === String(t.id).split(':').pop());
+        const counted = task && s ? goalProgress(task, s, { save: { statistics }, skill: t.skill }) : null;
+        const progress = s?.goalComplete ? t.of : Math.min(t.of, counted ?? s?.goalProgress ?? t.done);
         const actions = Math.min(saved.actions, Math.ceil(Math.max(0, t.of - progress) / Math.max(t.perAction, 1e-9) - 1e-9));
         left = { actions, qty: null, hours: actions / rates.cyclesPerHour, progress };
       } else if (saved.kind === 'train' || saved.target == null || !bank) {

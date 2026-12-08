@@ -5,7 +5,7 @@ import { bankInsights, bestMoney, currentActivity, obtain, planTraining, produce
 import { buildEnemy, buildPlayer, fight, hitChance, ownedEquipment, recommendStyle, resistance } from '../engine/combat.js';
 import { createGameData, playerBonuses } from '../engine/gamedata.js';
 import { completionStatus, quickestSource } from '../engine/completion.js';
-import { conditionMet, masteryStatus } from '../engine/mastery.js';
+import { conditionMet, goalMet, goalProgress, masteryStatus, taskDone } from '../engine/mastery.js';
 import { planAway } from '../engine/planner.js';
 import { expectedActions, ratesWithBonuses } from '../engine/shop.js';
 import { slayerCoinsPerKill, slayerOverview, slayerXpPerKill, taskLength } from '../engine/slayer.js';
@@ -458,6 +458,27 @@ test('Mastery Guild: a rank needs its share of all points, and every rank reache
   const two = masteryStatus(fake, { mastery: { Test: { T2: { goalComplete: true, triggerMet: true } } } }, {}).Test;
   assert.equal(two.rank.id, 'Apprentice');
   assert.equal(two.bonuses[0].rankName, 'Apprentice');
+});
+
+test('Mastery "get an item" tasks count from the items that skill has ever given you, as the game does', () => {
+  // The game saves these tasks with no progress (ActionGainItem), and its Mastery Guild counts them
+  // from <Skill>ItemGained: on a real save that matched the game's points and tasks per category exactly.
+  const tasks = gd.raw.mastery.Thieving.tasks;
+  const one = tasks.find((t) => t.goal?.type === 'ActionGainItem' && t.goal.item === 'MelvorBase:BanditGloves' && t.goal.max === 1);
+  const four = tasks.find((t) => t.goal?.type === 'ActionGainItem' && t.goal.item === 'MelvorBase:BanditGloves' && t.goal.max === 4);
+  assert.ok(one && four);
+  const saved = { goalComplete: null, triggerMet: true, noGoal: true };
+  const ctx = (gained) => ({ save: { statistics: { ThievingItemGained: { BanditGloves: gained } } }, levels: {}, skill: 'Thieving' });
+  assert.equal(taskDone(gd, one, saved, ctx(0)), false);
+  assert.equal(taskDone(gd, one, saved, ctx(2)), true, 'two Bandit Gloves from Thieving: "Get 1" is done');
+  assert.equal(taskDone(gd, four, saved, ctx(2)), false);
+  assert.equal(goalProgress(four, saved, ctx(2)), 2);
+  // Gloves from somewhere else don't count: it's Thieving's own statistic.
+  assert.equal(taskDone(gd, one, saved, { save: { statistics: { CombatItemGained: { BanditGloves: 3 } } }, levels: {}, skill: 'Thieving' }), false);
+  // Other goals still go by their saved progress, which counts as complete at the target.
+  const cook = gd.raw.mastery.Cooking.tasks.find((t) => t.goal?.type === 'CookRecipe');
+  assert.equal(goalMet(cook, { goalComplete: false, goalProgress: cook.goal.max }, {}), true);
+  assert.equal(goalMet(cook, { goalComplete: false, goalProgress: cook.goal.max - 1 }, {}), false);
 });
 
 test('Mastery Guild conditions read levels, item statistics and pets from the save', () => {

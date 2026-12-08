@@ -2210,6 +2210,32 @@ export function castableSpells(gd, weaponId, levels, bank) {
     .sort((a, b) => b.maxHit - a.maxHit);
 }
 
+// Spells this weapon can cast at your Magic level whose runes you have or can make (`supply.can`), best first.
+function suppliedSpells(gd, weaponId, levels, bank, supply) {
+  const elements = equipOf(gd, weaponId)?.weapon?.elements ?? [];
+  return gd.combat.spells
+    .filter((s) => !s.special && s.level <= gd.levelOf(levels, 'Magic') && elements.includes(s.element))
+    .filter((s) => s.runes.every((r) => (bank?.[r.item] ?? 0) >= r.qty || supply.can(r.item)))
+    .sort((a, b) => b.maxHit - a.maxHit);
+}
+
+/**
+ * A fight's XP an hour counting the time to get what it uses up (runes and ammo) on top of the fight:
+ * `supply` { cost(wants: [{ item, qty }]) → hours to have them (the bank first, then making them; Infinity
+ * when nothing you can do makes one), xp: the XP still to gain, for a run that long (else an hour of it) }.
+ * Food isn't counted: what you eat is picked for the fight, not the other way round. One you can't keep
+ * going keeps a sliver of its XP, so the strongest still comes first when nothing can be kept going.
+ */
+export function sustainedXp(r, skill, supply, ammoId = null) {
+  const xp = xpOf(r, skill);
+  if (!supply || !(xp > 0)) return xp;
+  const hours = supply.xp > 0 ? supply.xp / xp : 1;
+  const wants = r.runesPerHour.map((x) => ({ item: x.item, qty: x.perHour * hours }));
+  if (ammoId && r.ammoPerHour > 0) wants.push({ item: ammoId, qty: r.ammoPerHour * hours });
+  const extra = wants.length ? supply.cost(wants) : 0;
+  return Number.isFinite(extra) ? (xp * hours) / (hours + extra) : xp * 1e-6;
+}
+
 // Imbuements this weapon can use at your Magic level that you have the runes for, in the game's order.
 export function castableImbuements(gd, weaponId, levels, bank) {
   const elements = equipOf(gd, weaponId)?.weapon?.elements ?? [];
@@ -2245,8 +2271,9 @@ function ammoBeats(gd, b, a) {
   return B.power >= A.power && B.protection >= A.protection;
 }
 
-// Fills in what a weapon needs to fight: the best stance for the style, ammo and a spell.
-function completeKit(gd, { style, gear, owned, levels, bank, imbuement = null }) {
+// Fills in what a weapon needs to fight: the best stance for the style, ammo and a spell. With `supply`,
+// spells whose runes you can make count too (`spellOptions`, tried once the gear is picked).
+function completeKit(gd, { style, gear, owned, levels, bank, imbuement = null, supply = null }) {
   const weaponId = gear.find((id) => equipOf(gd, id)?.type === 'Weapon') ?? DEFAULT_WEAPON;
   const weapon = equipOf(gd, weaponId)?.weapon;
   const stances = (gd.combat.weaponTypes[weapon?.type]?.stances ?? []).filter((s) => styleOfStance(gd, s) === style);
@@ -2266,8 +2293,10 @@ function completeKit(gd, { style, gear, owned, levels, bank, imbuement = null })
     kit.gear.push(kit.ammo);
   }
   if (gd.combat.styles[style].usesSpells) {
-    kit.spell = castableSpells(gd, weaponId, levels, bank)[0] ?? null;
+    const spells = supply ? suppliedSpells(gd, weaponId, levels, bank, supply) : castableSpells(gd, weaponId, levels, bank);
+    kit.spell = spells[0] ?? null;
     if (!kit.spell) return null;
+    if (supply) kit.spellOptions = spells;
     // The imbuement you have selected, while this weapon can use it and you have the runes.
     const imb = imbuementOf(gd, imbuement);
     kit.imbuement = imb && castableImbuements(gd, weaponId, levels, bank).some((x) => x.id === imb.id) ? imb : null;
@@ -2281,15 +2310,17 @@ export const xpOf = (result, skill) => (skill ? result.xpPerHour[skill] ?? 0 : r
 // Best stance for a kit against one enemy.
 const onTask = (gd, enemyId) => !!gd.player?.slayerTasks?.includes(enemyId);
 
-// Each ammo option and stance; the kit comes back with the ammo that won.
-function evaluateKit(gd, kit, levels, enemy, area, food, skill) {
+// Each ammo option and stance; the kit comes back with the ammo that won. With `supply`, XP counts the
+// time to get the runes and ammo it uses (sustainedXp).
+function evaluateKit(gd, kit, levels, enemy, area, food, skill, supply = null) {
   let best = null;
   for (const ammo of kit.ammoOptions ?? [kit.ammo]) {
     const gear = ammo === kit.ammo ? kit.gear : [...kit.gear.filter((id) => id !== kit.ammo), ammo];
     for (const stance of kit.stances) {
       const p = buildPlayer(gd, { gear, stance, spell: kit.spell, imbuement: kit.imbuement, levels, darkness: area?.darkness ?? 0, area, slayerTask: onTask(gd, enemy.enemy.id), food });
       const r = fight(gd, p, enemy, { food });
-      const score = r.risky ? xpOf(r, skill) * 0.01 : xpOf(r, skill);
+      const xp = supply ? sustainedXp(r, skill, supply, p.ammoId) : xpOf(r, skill);
+      const score = r.risky ? xp * 0.01 : xp;
       if (!best || score > best.score * 1.001 || (score >= best.score * 0.999 && r.hpLossPerHour < best.result.hpLossPerHour)) best = { score, stance, player: p, result: r, kit: { ...kit, gear, ammo } };
     }
   }
@@ -2300,17 +2331,30 @@ const isTwoHanded = (gd, gear) => gear.some((id) => equipOf(gd, id)?.alsoOccupie
 
 // Scores any gear list for a style against a built enemy, the way optimiseGear does: its best stance,
 // plus the best ammo in `owned` and spell you have runes for. Null when it can't fight.
-export function scoreGear(gd, { style, gear, owned, levels, bank, enemy, area = null, food = null, skill = null, imbuement = null }) {
+export function scoreGear(gd, { style, gear, owned, levels, bank, enemy, area = null, food = null, skill = null, imbuement = null, supply = null }) {
   if (isTwoHanded(gd, gear) && gear.some((id) => equipOf(gd, id)?.type === 'Offhand')) return null;
-  const kit = completeKit(gd, { style, gear, owned, levels, bank, imbuement });
-  return kit && evaluateKit(gd, kit, levels, enemy, area, food, skill);
+  const kit = completeKit(gd, { style, gear, owned, levels, bank, imbuement, supply });
+  return kit && pickSpell(gd, evaluateKit(gd, kit, levels, enemy, area, food, skill, supply), levels, enemy, area, food, skill, supply);
+}
+
+// The spell for the gear picked: each one you can cast with it, by XP counting the time to make its runes
+// (a weaker spell whose runes you have can beat a stronger one you'd have to make thousands of runes for).
+function pickSpell(gd, best, levels, enemy, area, food, skill, supply) {
+  if (!best || !supply || !(best.kit.spellOptions?.length > 1)) return best;
+  for (const spell of best.kit.spellOptions) {
+    if (spell === best.kit.spell) continue;
+    const r = evaluateKit(gd, { ...best.kit, spell }, levels, enemy, area, food, skill, supply);
+    if (r && r.score > best.score * 1.001) best = r;
+  }
+  return best;
 }
 
 /**
  * Best gear you own for one style against one enemy: tries each owned item slot by slot and keeps
- * whatever gives the most combat XP per hour without letting the enemy one-hit you.
+ * whatever gives the most combat XP per hour without letting the enemy one-hit you. With `supply`
+ * (sustainedXp), XP counts the time to get the runes and ammo it uses, and the spell is picked that way.
  */
-export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = null, food = null, start = [], skill = null, imbuement = null }) {
+export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = null, food = null, start = [], skill = null, imbuement = null, supply = null }) {
   const e = buildEnemy(gd, enemy);
   const bySlot = candidates(gd, style, owned, levels);
   const slots = Object.keys(bySlot).sort((a, b) => (a === 'Weapon' ? -1 : b === 'Weapon' ? 1 : 0));
@@ -2319,11 +2363,15 @@ export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = nul
     const slot = slots.find((s) => bySlot[s].includes(id) && !current[s]);
     if (slot) current[slot] = id;
   }
-  const evaluate = (assign) => {
+  // With `supply`, a weapon is tried with each spell it can cast (pickSpell); other slots keep the spell
+  // picked for the weapon (`spell`).
+  const evaluate = (assign, spell = null) => {
     const gear = Object.values(assign).filter(Boolean);
     if (isTwoHanded(gd, gear) && assign.Offhand) return null;
-    const kit = completeKit(gd, { style, gear, owned, levels, bank, imbuement });
-    return kit && evaluateKit(gd, kit, levels, e, area, food, skill);
+    const kit = completeKit(gd, { style, gear, owned, levels, bank, imbuement, supply });
+    if (!kit) return null;
+    if (spell && kit.spellOptions?.includes(spell)) return evaluateKit(gd, { ...kit, spell }, levels, e, area, food, skill, supply);
+    return pickSpell(gd, evaluateKit(gd, kit, levels, e, area, food, skill, supply), levels, e, area, food, skill, supply);
   };
   // Without a usable weapon for this style there's nothing to optimise.
   if (!current.Weapon) {
@@ -2349,7 +2397,7 @@ export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = nul
         if (id === current[slot] || (id && taken.has(id) && (owned.get(id) ?? 0) < 2)) continue;
         const trial = { ...current, [slot]: id };
         if (slot === 'Weapon' && id && equipOf(gd, id).alsoOccupies?.includes('Offhand')) delete trial.Offhand;
-        const r = evaluate(trial);
+        const r = evaluate(trial, slot === 'Weapon' ? null : best.kit.spell);
         if (r && (r.score > best.score * 1.001 || (r.score >= best.score * 0.999 && r.result.hpLossPerHour < best.result.hpLossPerHour * 0.98))) {
           best = r;
           for (const k of Object.keys(current)) delete current[k];
@@ -2360,6 +2408,7 @@ export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = nul
     }
     if (!changed) break;
   }
+  best = pickSpell(gd, best, levels, e, area, food, skill, supply);
   const slotsOut = Object.fromEntries(Object.entries(current).filter(([, id]) => id));
   if (best.kit.ammo) slotsOut.Ammo = best.kit.ammo;
   return { style, slots: slotsOut, gear: best.kit.gear, stance: best.stance, spell: best.kit.spell, imbuement: best.kit.imbuement ?? null, player: best.player, result: best.result, enemy, area };
@@ -2402,7 +2451,7 @@ const safe = (x) => !x.result.risky && x.unknown.length === 0;
  * Picks a target with a first pass of gear, optimises against it, and repeats until the best fight
  * for the gear is the one it was optimised for (or a target was given).
  */
-export function recommendStyle(gd, { style, owned, levels, bank, food, saved = null, target = null, skill = null, imbuement = null }) {
+export function recommendStyle(gd, { style, owned, levels, bank, food, saved = null, target = null, skill = null, imbuement = null, supply = null }) {
   const rank = (g) => rankFights(gd, { style, gear: g.gear, stance: g.stance, spell: g.spell, imbuement: g.imbuement, levels, food });
   const bestSafe = (g) => {
     const ranked = rank(g).filter(safe).sort((a, b) => xpOf(b.result, skill) - xpOf(a.result, skill));
@@ -2413,7 +2462,7 @@ export function recommendStyle(gd, { style, owned, levels, bank, food, saved = n
   if (!pick) {
     // A practice target that takes a while to kill, so the first pass values damage over respawn time.
     const dummy = { ...gd.enemies[0], levels: { ...gd.enemies[0].levels, Hitpoints: 10_000 } };
-    const seed = optimiseGear(gd, { style, owned, levels, bank, enemy: dummy, food, start, skill, imbuement });
+    const seed = optimiseGear(gd, { style, owned, levels, bank, enemy: dummy, food, start, skill, imbuement, supply });
     if (!seed) return null;
     pick = bestSafe(seed);
     if (!pick) return { style, gear: { ...seed, enemy: null, area: null }, fights: rank(seed) };
@@ -2421,7 +2470,7 @@ export function recommendStyle(gd, { style, owned, levels, bank, food, saved = n
   }
   let opt = null;
   for (let round = 0; round < 3; round++) {
-    opt = optimiseGear(gd, { style, owned, levels, bank, enemy: pick.enemy, area: pick.area, food, start, skill, imbuement });
+    opt = optimiseGear(gd, { style, owned, levels, bank, enemy: pick.enemy, area: pick.area, food, start, skill, imbuement, supply });
     if (!opt) return null;
     if (target) break;
     const next = bestSafe(opt);

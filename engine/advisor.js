@@ -170,6 +170,13 @@ export function obtainEach(index, stock, wants, depth = MATERIAL_DEPTH, prefer =
   });
 }
 
+// What a fight's runes and ammo take to get, for the combat engine (sustainedXp in combat.js): the bank
+// first, then gathering or making the rest. `xp`: the XP still to gain, to count a whole run; else an hour.
+export function fightSupply(index, stock, { xp = 0 } = {}) {
+  const bank = stock instanceof Map ? stock : new Map(Object.entries(stock ?? {}));
+  return { xp, can: (item) => index.has(item), cost: (wants) => obtainEach(index, bank, wants).reduce((h, g) => h + g.hours, 0) };
+}
+
 // How long getting an hour's materials for a method takes (the bank first, then gathering or making
 // them): 0 when it needs none, Infinity when nothing you can do makes one of them.
 export function materialHoursFor(rates, index, stock) {

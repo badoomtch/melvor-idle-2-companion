@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Fights in your plan count what they use up.** A fight step used to say only where to fight, and the plan assumed you had the runes, ammo and food for it. On a real save it timed Magic 30 to 40 on Air Blast with runes for one cast, so the step couldn't be done as planned. Now:
+  - **The spell is picked for the whole run.** It counts the time to make its runes as well as the fight, so a weaker spell whose runes you have can win over a stronger one you'd have to make thousands of runes for. Ranged ammo is picked the same way.
+  - **The plan makes what you're short of first.** A "Stock up" list before the fight makes the runes, ammo or food the bank won't cover, and the goal's time includes it. On that save, Magic 40 is now about 5 hours 20 minutes with the Runecrafting rather than 2 hours, so the plan puts quicker goals first.
+  - **The food lasts the run.** The plan keeps your selected food while you have enough of it. Otherwise it picks another you have enough of and tells you to select it in the game.
+  - **The step says how to set it up.** It lists the spell, the food, the gear to wear, and how many runes, arrows and food it uses. It also says when your prayers will run out of prayer points before the step ends.
+  - **Mastery kill tasks** get their runes and food the same way.
+  - **Your plan is made again once after updating,** since a fight in a plan kept from an earlier version doesn't know what it uses up.
+- **The plan heading says "1 goal"** rather than "1 goals".
+
 ## 0.4.8
 
 ### Fixed

@@ -8,7 +8,7 @@
 // in the first goal that needs it, a skill at a time, before that goal trains. The goal you're working on
 // in the game stays first until it's done, and an earlier route's choices (`prefer`) keep winning unless
 // something is clearly better, so the route doesn't change under you with every autosave. Isomorphic.
-import { KEEP, MATERIAL_DEPTH, obtain, planRates, planTraining, producerIndex, SWITCH_HOURS } from './advisor.js';
+import { KEEP, MATERIAL_DEPTH, obtain, obtainEach, planRates, planTraining, producerIndex, SWITCH_HOURS } from './advisor.js';
 import { fightMethod } from './fight-method.js';
 import { computeRates } from './rates.js';
 import { baselineProfit, levelLockedShop, unlockValue } from './route-goals.js';
@@ -345,6 +345,14 @@ function addSteps(steps, add) {
   for (const g of segment) steps.push({ ...g, levelUps: [...g.levelUps] });
 }
 
+// What `actions` kills of a fight still need gathering or making: the runes, ammo and food it uses up,
+// from the bank first (obtainEach), one entry per item.
+const suppliesFor = (index, stock, rates, actions, prefer) =>
+  obtainEach(index, stock, rates.inputs.map((i) => ({ item: i.item, qty: (i.perHour / rates.cyclesPerHour) * actions })), MATERIAL_DEPTH, prefer);
+
+// The steps that get a fight's supplies, deepest materials first: [{ item, qty, method, makes, actions }].
+const supplySteps = (got) => got.flatMap((s) => [...s.needs, { ...s, qty: s.short }]).filter((n) => n.method && n.actions);
+
 // A gear or Mastery goal as a candidate, from where the simulation is now: its plan and how long it takes.
 function extraCandidate(gd, sim, x, { index, last, prefer }) {
   const level = gd.levelOf(sim.levels, x.skill);
@@ -359,19 +367,38 @@ function extraCandidate(gd, sim, x, { index, last, prefer }) {
       uses: (key) => (plan && planUses(plan, key)) || chain.some((n) => n.method?.key === key) || key === x.method };
   }
   if (x.kind === 'combat') {
-    // Fight to the level, then wear it: what you own or buy, or make it (gathering what you're short of).
+    // Get the runes, ammo and food the fight uses, fight to the level, then wear it: what you own or buy,
+    // or make it (gathering what you're short of).
     const m = fightMethod(gd, x.fight);
     const rates = planRates(gd, m, level);
     if (!(rates.xpPerHour > 0)) return null;
     const xpNeed = Math.max(0, gd.xp.xpForLevel(x.to) - (sim.xp[x.skill] ?? gd.xp.xpForLevel(level)));
+    const kills = Math.ceil(xpNeed / (rates.xpPerHour / rates.cyclesPerHour) - 1e-9);
+    const supplies = sim.stock && kills > 0 ? suppliesFor(index, sim.stock, rates, kills, prefer) : [];
+    if (supplies.some((s) => !Number.isFinite(s.hours))) return null;
     const make = x.itemSource === 'make' && sim.stock ? obtain(index, sim.stock, x.item, 1, MATERIAL_DEPTH, prefer) : null;
     if (make && !Number.isFinite(make.hours)) return null;
-    const chain = make ? [...make.needs, make] : [];
-    return { ...x, from: level, label: null, hours: xpNeed / rates.xpPerHour + (make?.hours ?? 0), first: m.key, uses: (key) => key === m.key || chain.some((n) => n.method?.key === key) };
+    const chain = [...supplySteps(supplies), ...(make ? [...make.needs, make] : [])];
+    const supplyHours = supplies.reduce((s, g) => s + g.hours, 0);
+    return { ...x, from: level, label: null, hours: xpNeed / rates.xpPerHour + supplyHours + (make?.hours ?? 0), first: chain[0]?.method?.key ?? m.key,
+      uses: (key) => key === m.key || chain.some((n) => n.method?.key === key) };
   }
   if (x.kind === 'mastery') {
     if (x.tasks.some((t) => !gd.methodByKey.get(t.method))) return null;
-    return { ...x, from: level, to: level, label: x.rank, hours: x.tasks.reduce((s, t) => s + t.hours, 0), first: x.tasks[0]?.method, uses: (key) => x.tasks.some((t) => t.method === key) };
+    // Kill tasks: the time to get what their fights use up, too.
+    let supplyHours = 0;
+    const chain = [];
+    for (const t of x.tasks) {
+      const method = gd.methodByKey.get(t.method);
+      if (method.kind !== 'fight' || !sim.stock || !(t.hours > 0)) continue;
+      const rates = planRates(gd, method, level);
+      const got = suppliesFor(index, sim.stock, rates, Math.max(1, Math.ceil(t.hours * rates.cyclesPerHour)), prefer);
+      if (got.some((s) => !Number.isFinite(s.hours))) return null;
+      supplyHours += got.reduce((s, g) => s + g.hours, 0);
+      chain.push(...supplySteps(got));
+    }
+    return { ...x, from: level, to: level, label: x.rank, hours: x.tasks.reduce((s, t) => s + t.hours, 0) + supplyHours, first: chain[0]?.method?.key ?? x.tasks[0]?.method,
+      uses: (key) => x.tasks.some((t) => t.method === key) || chain.some((n) => n.method?.key === key) };
   }
   return null;
 }
@@ -410,14 +437,23 @@ function play(gd, sim, goal, clock, touched, index) {
     }
     run('train', st.method, st.actions, { xp: st.xp, hours: st.hours, toLevel: st.toLevel, limitedBy: st.limitedBy ?? null });
   }
+  // The runes, ammo and food a fight uses that the bank won't cover: made or gathered just before it.
+  const stockUp = (method, actions) => {
+    if (!sim.stock || method.kind !== 'fight') return;
+    for (const n of supplySteps(suppliesFor(index, sim.stock, planRates(gd, method, gd.levelOf(sim.levels, method.skill)), actions))) {
+      run(n.makes ? 'make' : 'gather', n.method, n.actions, { item: n.item, qty: n.qty, supply: true });
+    }
+  };
   if (goal.kind === 'combat') {
-    // Fight until the level, then get the gear (make it here; what you own or buy needs no step).
+    // Stock up, fight until the level, then get the gear (make it here; what you own or buy needs no step).
     const m = fightMethod(gd, goal.fight);
     const level = gd.levelOf(sim.levels, goal.skill);
     const xpNeed = gd.xp.xpForLevel(goal.to) - (sim.xp[goal.skill] ?? gd.xp.xpForLevel(level));
     if (xpNeed > 0) {
       const rates = planRates(gd, m, level);
-      run('train', m, Math.ceil(xpNeed / (rates.xpPerHour / rates.cyclesPerHour) - 1e-9), { toLevel: goal.to });
+      const kills = Math.ceil(xpNeed / (rates.xpPerHour / rates.cyclesPerHour) - 1e-9);
+      stockUp(m, kills);
+      run('train', m, kills, { toLevel: goal.to });
     }
   }
   if (goal.kind === 'gear' || (goal.kind === 'combat' && goal.itemSource === 'make')) {
@@ -436,6 +472,7 @@ function play(gd, sim, goal, clock, touched, index) {
       const actions = Math.max(1, Math.ceil(t.hours * rates.cyclesPerHour));
       // Goal progress per action, from how long the whole task takes on its own.
       const perAction = (t.of - t.done) / Math.max(1, (t.own ?? t.hours) * rates.cyclesPerHour);
+      stockUp(method, actions);
       run('task', method, actions, { task: { skill: goal.skill, id: t.task, of: t.of, done: t.done, perAction, label: t.label } });
     }
   }

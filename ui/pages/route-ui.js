@@ -6,7 +6,7 @@ import { describeStep, GATHER_VERBS, lockRoute, routeProgress, STEP_VERBS, train
 import { planRoute } from '/engine/route.js';
 import { shopOffer } from '/engine/shop.js';
 import { toolbeltForStep } from '/engine/toolbelt-advice.js';
-import { ago, badge, duration, esc, exact, pct } from '/ui/format.js';
+import { ago, badge, duration, esc, exact, iconImg, pct } from '/ui/format.js';
 import { masteryPlanFor } from './mastery-ui.js';
 import { card, huntingTodoNote, itemLink, memo, methodLink, saveKey, skillName } from './shared.js';
 import { toolUpgradeNote } from './toolbelt-ui.js';
@@ -100,10 +100,33 @@ const unlockText = (leg) => {
   return names.length > 4 ? `<span title="${esc(names.join(', '))}">${shown} and ${names.length - 4} more</span>` : shown;
 };
 
-// How to set up a fight step: the style, the stance, and where.
-function fightNote(ctx, m) {
-  const area = m.area && ctx.gd.areaById.get(m.area);
-  return `${esc(m.style)}${m.stance ? `, ${esc(m.stance)} stance` : ''}${area ? ` in ${esc(area.name)}` : ''}. Your best gear for it is on the <a href="#/combat">Combat</a> page.`;
+const listed = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? '');
+
+// How to set up a fight step, as the plan worked it out: the style, stance and where, the spell, the food
+// (and to select it when it isn't the one you have selected), the gear, and the prayer points it uses.
+// Plans made before these were kept only say where to find the gear.
+function fightLines(ctx, st) {
+  const m = st.method;
+  if (m.kind !== 'fight') return '';
+  const { gd } = ctx;
+  const area = m.area && gd.areaById.get(m.area);
+  const spell = m.spell ? gd.combat?.spells.find((s) => s.id === m.spell) : null;
+  const selected = ctx.save?.combat?.food ?? null;
+  const setup = [`${esc(m.style)}${m.stance ? `, ${esc(m.stance)} stance` : ''}${area ? ` in ${esc(area.name)}` : ''}${spell ? `, casting ${iconImg(spell.icon, 'icon sm')}${esc(spell.name)}` : ''}.`];
+  if (m.food) setup.push(`Eat ${itemLink(ctx, m.food)}${selected && selected !== m.food ? ' (select it as your food in the game)' : ''}.`);
+  if (!m.gear) setup.push('Your best gear for it is on the <a href="#/combat">Combat</a> page.');
+  const lines = [`<span class="sub small muted">${setup.join(' ')}</span>`];
+  if (m.gear?.length) lines.push(`<span class="sub small muted">Wear ${listed(m.gear.map((id) => itemLink(ctx, id)))}</span>`);
+  // Prayers you have on drain prayer points; once they run out the prayers stop helping.
+  const prayer = m.fight.prayerPointsPerHour ?? 0;
+  if (prayer > 0) {
+    const hours = st.left?.hours ?? st.hours;
+    const have = ctx.save?.wallet?.PrayerPoints;
+    const need = prayer * hours;
+    const short = have != null && have < need;
+    lines.push(`<span class="sub small ${short ? 'warn-text' : 'muted'}">Your prayers use ${exact(Math.ceil(need))} prayer points over this step${have != null ? `, and you have ${exact(have)}` : ''}${short ? `: enough for ${duration(have / prayer)}, then they stop helping` : ''}.</span>`);
+  }
+  return lines.join('');
 }
 
 // Done or not, read from your save: nothing to tick.
@@ -182,13 +205,13 @@ function stepItem(ctx, leg, st, now, tools = '') {
   if (progress) notes.push(progress);
   if (st.topUp) notes.push('added because you have less than the plan expected');
   if (st.extra > 0) notes.push(`${exact(Math.ceil(st.extra))} more than planned, because you have less than the plan expected`);
-  if (st.method.kind === 'fight') notes.push(fightNote(ctx, st.method));
+  const fight = st.method.kind === 'fight' ? `${fightLines(ctx, st)}${usesNote(ctx, st)}` : '';
   const short = shortNote(ctx, st);
   const side = st.levelUps.filter((u) => st.kind !== 'train' || u.skill !== leg.skill);
   if (side.length) notes.push(`also gets you ${side.map((u) => `${esc(skillName(ctx, u.skill))} ${u.level}`).join(', ')}`);
   const mastery = masteryTasks(ctx, st.method.key).map((t) => `<span class="sub small accent-text">Counts for Mastery: ${esc(t.label)}${t.progress && !t.progress.level ? ` (${exact(Math.floor(t.progress.done))}/${exact(t.progress.of)})` : ''}</span>`);
   const cls = st === now ? (st.on ? ' class="now on"' : ' class="now"') : '';
-  return `<li${cls}>${tick(st)}<span class="route-text">${stepLine(ctx, st)}${st === now ? ` <span class="pill ${st.on ? 'good' : 'accent'}">${st.on ? "You're on this" : 'Next'}</span>` : ''}${notes.length ? `<span class="sub muted small">${notes.join(' · ')}</span>` : ''}${short}${buyNote(ctx, st)}${huntingTodoNote(ctx, st.method)}${mastery.join('')}${tools}</span><span class="num">${duration(st.left.hours)}</span></li>`;
+  return `<li${cls}>${tick(st)}<span class="route-text">${stepLine(ctx, st)}${st === now ? ` <span class="pill ${st.on ? 'good' : 'accent'}">${st.on ? "You're on this" : 'Next'}</span>` : ''}${notes.length ? `<span class="sub muted small">${notes.join(' · ')}</span>` : ''}${fight}${short}${buyNote(ctx, st)}${huntingTodoNote(ctx, st.method)}${mastery.join('')}${tools}</span><span class="num">${duration(st.left.hours)}</span></li>`;
 }
 
 // The bank won't hold what the plan brings in: how many slots, from when, and the easiest ways to free them.
@@ -212,7 +235,8 @@ export function routeCard(ctx) {
   const replan = !locked ? '' : ctx.state.planMaking
     ? `<span class="route-made muted small">Planned ${esc(ago(route.madeAt))} · <strong>Making a new plan…</strong></span>`
     : `<span class="route-made muted small">Planned ${esc(ago(route.madeAt))} · <button class="link" data-action="replan">Make a new plan</button></span>`;
-  const title = `Your plan <span class="muted small">· ${route.legs.filter((l) => !l.done).length} goals, ${duration(route.hours)} left</span>`;
+  const goalCount = route.legs.filter((l) => !l.done).length;
+  const title = `Your plan <span class="muted small">· ${goalCount} goal${goalCount === 1 ? '' : 's'}, ${duration(route.hours)} left</span>`;
   if (!route.legs.length || route.finished) return card(title, `${intro}<p class="muted">Nothing left to unlock that the companion can plan.</p>${replan}`);
   const why = route.why?.ranOut
     ? `<p class="notice">New plan: you ran out of ${esc(ctx.gd.itemName(route.why.ranOut))} and nothing in the old one made more.</p>`
@@ -225,7 +249,7 @@ export function routeCard(ctx) {
   const goalOf = open.findIndex((l) => l.steps.includes(now));
   const nowTools = stepTools(ctx, now);
   const head = `<div class="route-now${now.on ? ' on' : ''}"><span><span class="route-label">${now.on ? "You're on it" : 'Do this now'}</span><strong>${stepLine(ctx, now)}</strong>
-    <span class="sub muted small">For goal ${goalOf + 1}: ${goalTitle(ctx, open[goalOf])}${progressNote(now) ? ` · ${progressNote(now)}` : ''}</span>${usesNote(ctx, now)}${shortNote(ctx, now)}${buyNote(ctx, now)}${huntingTodoNote(ctx, now.method)}${nowTools ? '' : toolUpgradeNote(ctx, now.method.skill)}${nowTools ? toolsLine(ctx, nowTools, now.left.hours) : ''}</span><span class="num">${duration(now.left.hours)}</span></div>`;
+    <span class="sub muted small">For goal ${goalOf + 1}: ${goalTitle(ctx, open[goalOf])}${progressNote(now) ? ` · ${progressNote(now)}` : ''}</span>${fightLines(ctx, now)}${usesNote(ctx, now)}${shortNote(ctx, now)}${buyNote(ctx, now)}${huntingTodoNote(ctx, now.method)}${nowTools ? '' : toolUpgradeNote(ctx, now.method.skill)}${nowTools ? toolsLine(ctx, nowTools, now.left.hours) : ''}</span><span class="num">${duration(now.left.hours)}</span></div>`;
   const goals = open.map((leg, i) => {
     const left = leg.steps.filter((st) => !st.done);
     const gathers = left.filter((st) => st.kind === 'gather' || st.kind === 'make');
@@ -233,13 +257,15 @@ export function routeCard(ctx) {
     const doneCount = leg.steps.length - left.length;
     const tools = goalTools(ctx, [...gathers, ...trains]);
     const item = (st) => stepItem(ctx, leg, st, now, tools.get(st));
-    // In the order they're done: a fight for gear trains first and makes the gear after; anything else
-    // stocks up first.
+    // In the order they're done: a fight gets the runes, ammo and food it's short of, fights, then makes
+    // the gear it's for; anything else stocks up first.
     const getIt = madeHere(leg) ? 'Make it' : 'Get it';
+    const supplies = gathers.filter((st) => st.supply);
+    const gear = gathers.filter((st) => !st.supply);
     const list = !gathers.length
       ? trains.map(item).join('')
       : leg.kind === 'combat' && trains.length
-        ? `${trains.map(item).join('')}<li class="route-sub">Then make it</li>${gathers.map(item).join('')}`
+        ? `${supplies.length ? `<li class="route-sub">Stock up</li>${supplies.map(item).join('')}<li class="route-sub">Then fight</li>` : ''}${trains.map(item).join('')}${gear.length ? `<li class="route-sub">Then make it</li>${gear.map(item).join('')}` : ''}`
         : `<li class="route-sub">${(leg.kind === 'gear' || leg.kind === 'combat') && !trains.length ? getIt : 'Stock up'}</li>${gathers.map(item).join('')}${trains.length ? `<li class="route-sub">Then train</li>${trains.map(item).join('')}` : ''}`;
     return `<li class="route-goal${i === goalOf ? ' current' : ''}">
       <div class="route-goal-head"><span class="route-num" aria-label="Goal ${i + 1}">${i + 1}</span>

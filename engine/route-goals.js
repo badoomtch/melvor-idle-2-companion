@@ -1,9 +1,9 @@
 // What a goal in your plan is worth, and goals beyond the next unlock in a skill: gear you could make
 // that makes your fights faster, and Mastery Guild ranks you'd earn by gathering. The route weighs each
 // goal by what it does for you per hour it takes. Isomorphic.
-import { bestSelfSufficientProfitAt, bestXpMethodAt, producerIndex } from './advisor.js';
-import { ownedEquipment, pickFood, recommendStyle, savedLoadouts, STYLES, xpOf } from './combat.js';
-import { fightMethod } from './fight-method.js';
+import { bestSelfSufficientProfitAt, bestXpMethodAt, fightSupply, producerIndex } from './advisor.js';
+import { buildEnemy, fight as runFight, ownedEquipment, pickFood, recommendStyle, savedLoadouts, STYLES, withFood, xpOf } from './combat.js';
+import { fightFrom, fightMethod } from './fight-method.js';
 import { purchaseStatus } from './gamedata.js';
 import { gearUpgrades } from './gear-upgrades.js';
 import { masteryPlan, ownedStances } from './mastery-plan.js';
@@ -27,6 +27,28 @@ function toolReason(gd, r) {
   const one = (x) => `+${x < 0.1 ? (Math.round(x * 1000) / 10).toString() : Math.round(x * 100)}%`;
   if (g.current && Math.max(g.current.xp, g.current.gp) >= 0.002) return `${one(Math.max(g.current.xp, g.current.gp))} ${skill} ${g.current.xp >= g.current.gp ? 'XP' : 'GP'}/h on ${g.current.method.name}`;
   return g.xp?.share >= g.gp?.share ? `${one(g.xp.share)} ${skill} XP/h` : `${one(g.gp.share)} ${skill} GP/h`;
+}
+
+/**
+ * The food for a plan's fight (`g`, from optimiseGear) that lasts the whole run: the one you have selected
+ * while you have enough of it, else the one you have enough of that gives `skill` the most XP (its bonus
+ * counts), else the selected one (the plan cooks the rest). Returns { g (fought with that food), food }.
+ */
+export function planFood(gd, g, skill, { bank = {}, food, xpNeed }) {
+  const hours = xpNeed / Math.max(xpOf(g.result, skill), 1e-9);
+  const enough = (item, r) => (bank[item] ?? 0) >= (r.foodPerHour ?? 0) * hours;
+  if (!(g.result.foodPerHour > 0) || enough(food, g.result)) return { g, food };
+  const enemy = buildEnemy(gd, g.enemy);
+  let best = null;
+  for (const f of gd.foods) {
+    if (f.item === food || !((bank[f.item] ?? 0) > 0)) continue;
+    const player = withFood(gd, g.player, f.item);
+    const result = runFight(gd, player, enemy, { food: f.item });
+    if (result.risky || !enough(f.item, result)) continue;
+    const x = xpOf(result, skill);
+    if (!best || x > best.x * 1.001 || (x >= best.x * 0.999 && result.foodPerHour < best.result.foodPerHour)) best = { x, result, player, food: f.item };
+  }
+  return best ? { g: { ...g, player: best.player, result: best.result }, food: best.food } : { g, food };
 }
 
 /** Shop items you can't buy only because of levels: { purchase, levels: { skill: level } }. */
@@ -91,10 +113,21 @@ export function extraGoals(gd, save, { levels, xp = {}, bank = {}, gear = 3, mas
   // Each style's fights (for combat levels and Mastery kill tasks), gear you'd make that makes your best
   // fight faster, and combat levels that let you wear something better.
   let fights = null;
+  // The food you have selected, for Mastery kill tasks' fights.
+  let fightFood = null;
   if (gd.combat && save?.combat) {
     const owned = ownedEquipment(gd, bank, save.combat);
     const saved = savedLoadouts(gd, save.combat);
     const food = pickFood(gd, bank, save.combat.food);
+    fightFood = food;
+    // Training a combat level: spells and ammo count the time to make what the whole run uses up.
+    const supply = (xpNeed) => fightSupply(index, bank, { xp: xpNeed });
+    const xpTo = (skill, to) => Math.max(0, gd.xp.xpForLevel(to) - (xp[skill] ?? gd.xp.xpForLevel(gd.levelOf(levels, skill))));
+    // A fight for a plan, with a food that lasts it.
+    const planned = (g, via, skill, xpNeed) => {
+      const eat = planFood(gd, g, skill, { bank, food, xpNeed });
+      return fightFrom(eat.g, { style: via, skill, food: eat.food });
+    };
     const recs = {};
     for (const style of STYLES) {
       const rec = recommendStyle(gd, { style, owned, levels, bank, food, saved: saved[style] });
@@ -140,15 +173,16 @@ export function extraGoals(gd, save, { levels, xp = {}, bank = {}, gear = 3, mas
     for (const t of targets) {
       if (!COMBAT_TRAIN.has(t.skill) || gd.levelOf(levels, t.skill) >= t.target || out.some((g) => g.id === `goal|${t.skill}|${t.target}`)) continue;
       let fight = null;
+      const xpNeed = xpTo(t.skill, t.target);
       for (const via of TRAIN_STYLE[t.skill] ? [TRAIN_STYLE[t.skill]] : Object.keys(recs)) {
-        const rec = recommendStyle(gd, { style: via, owned, levels, bank, food, saved: saved[via], skill: t.skill });
+        const rec = recommendStyle(gd, { style: via, owned, levels, bank, food, saved: saved[via], skill: t.skill, supply: supply(xpNeed) });
         const g = rec?.gear;
         if (g?.enemy && !g.result.risky && xpOf(g.result, t.skill) > (fight ? xpOf(fight.g.result, t.skill) : 0)) fight = { g, via };
       }
       if (!fight) continue;
       const { g, via } = fight;
       out.push({ kind: 'combat', id: `goal|${t.skill}|${t.target}`, skill: t.skill, to: t.target, item: null, itemSource: null, yours: true, value: BASE_VALUE,
-        fight: { enemy: g.enemy.id, area: g.area?.id ?? g.area ?? null, style: via, stance: g.stance ?? null, skill: t.skill, killsPerHour: g.result.killsPerHour, xpPerHour: g.result.xpPerHour, profitPerHour: g.result.profitPerHour ?? 0 },
+        fight: planned(g, via, t.skill, xpNeed),
         reasons: [{ kind: 'goal', gain: 1, text: `Your goal: ${gd.skillName(t.skill)} ${t.target}` }] });
     }
     // Combat levels: the best gear each one lets you wear, trained by the fight that gives that skill the
@@ -158,13 +192,15 @@ export function extraGoals(gd, save, { levels, xp = {}, bank = {}, gear = 3, mas
     for (const { style, r, skill, to } of levelRows) {
       if (out.filter((g) => g.kind === 'combat').length >= combat || out.some((g) => g.kind === 'combat' && g.skill === skill)) continue;
       const via = TRAIN_STYLE[skill] ?? style;
-      if (!trainers.has(`${via}|${skill}`)) trainers.set(`${via}|${skill}`, recommendStyle(gd, { style: via, owned, levels, bank, food, saved: saved[via], skill }));
-      const g = trainers.get(`${via}|${skill}`)?.gear;
+      const xpNeed = xpTo(skill, to);
+      const key = `${via}|${skill}|${to}`;
+      if (!trainers.has(key)) trainers.set(key, recommendStyle(gd, { style: via, owned, levels, bank, food, saved: saved[via], skill, supply: supply(xpNeed) }));
+      const g = trainers.get(key)?.gear;
       if (!g?.enemy || g.result.risky || !(xpOf(g.result, skill) > 0)) continue;
       const gain = Math.max(r.gainShare, 0);
       const what = gain > 0.005 ? `+${pct(gain)} ${style} XP/h in your best fight` : `${pct(r.damageCut)} less damage taken in your best fight`;
       out.push({ kind: 'combat', id: `combat|${skill}|${to}`, skill, to, item: r.item, itemSource: r.source.type, method: r.source.type === 'make' ? r.source.method.key : null, gp: r.source.gp ?? null,
-        fight: { enemy: g.enemy.id, area: g.area?.id ?? g.area ?? null, style: via, stance: g.stance ?? null, skill, killsPerHour: g.result.killsPerHour, xpPerHour: g.result.xpPerHour, profitPerHour: g.result.profitPerHour ?? 0 },
+        fight: planned(g, via, skill, xpNeed),
         value: BASE_VALUE + PER_SPEEDUP * Math.min(gain, 0.3) + (r.damageCut > 0.1 ? 0.5 : 0),
         reasons: [{ kind: 'gear', gain, text: what }] });
     }
@@ -199,8 +235,9 @@ export function extraGoals(gd, save, { levels, xp = {}, bank = {}, gear = 3, mas
       for (const t of p.plan.tasks) {
         // A kill task: the fight it's quickest with, as a method.
         const f = !t.how?.method && t.how?.enemy && fights?.[t.how.style]?.fights.find((x) => x.enemy.id === t.how.enemy.id && !x.result.risky);
-        const m = t.how?.method ?? (f ? fightMethod(gd, { enemy: f.enemy.id, area: f.area?.id ?? f.area ?? null, style: t.how.style, stance: t.task.goal?.stance ?? null, skill: p.skill, killsPerHour: f.result.killsPerHour, xpPerHour: f.result.xpPerHour, profitPerHour: f.result.profitPerHour ?? 0 }) : null);
-        if (!m || !t.task.goal || t.task.condition || computeRates(gd, m, m.level).inputs.length) {
+        const m = t.how?.method ?? (f ? fightMethod(gd, fightFrom(f, { style: t.how.style, skill: p.skill, food: fightFood, stance: t.task.goal?.stance ?? undefined })) : null);
+        // Gathering that uses nothing up, or a fight (the plan gets its runes and food first).
+        if (!m || !t.task.goal || t.task.condition || (m.kind !== 'fight' && computeRates(gd, m, m.level).inputs.length)) {
           ok = false;
           break;
         }

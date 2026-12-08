@@ -10,7 +10,8 @@ import { computeRates } from '../engine/rates.js';
 import { describeStep, lockRoute, routeProgress } from '../engine/route-progress.js';
 import { planRoute } from '../engine/route.js';
 import { toolUpgrades } from '../engine/toolbelt-advice.js';
-import { bestSustained, producerIndex, rankSkill } from '../engine/advisor.js';
+import { bestSustained, fightSupply, producerIndex, rankSkill } from '../engine/advisor.js';
+import { buildEnemy, scoreGear, sustainedXp } from '../engine/combat.js';
 
 const gd = createGameData(JSON.parse(readFileSync(new URL('../data/companion-data.json', import.meta.url), 'utf8')));
 const ID = (id) => `MelvorBase:${id}`;
@@ -75,6 +76,72 @@ test('a fight in a plan: kills an hour and XP from the combat engine, ticked off
   const p = routeProgress(gd, locked, { levels, xp: { ...xp, Defence: xp.Defence + 400 }, bank: {} });
   assert.equal(p.legs[0].steps[0].left.actions, 30, '600 XP left at 20 a kill');
   assert.match(describeStep(gd, p.step), new RegExp(`^Fight ${enemy.name} × 30`));
+});
+
+test("a fight's XP counts the time to get its runes: the whole run's worth, or an hour's", () => {
+  const r = { xpPerHour: { Magic: 1000 }, combatXpPerHour: 1000, runesPerHour: [{ item: ID('ChaosRune'), perHour: 100 }], ammoPerHour: 0 };
+  let asked = null;
+  const supply = { xp: 2000, cost: (wants) => ((asked = wants), 2) };
+  // Two hours of fighting, and two more to make the runes for them.
+  assert.equal(sustainedXp(r, 'Magic', supply), 500);
+  assert.deepEqual(asked, [{ item: ID('ChaosRune'), qty: 200 }]);
+  assert.equal(sustainedXp(r, 'Magic', { cost: () => 0.5 }), 1000 / 1.5, 'an hour of it');
+  assert.ok(sustainedXp(r, 'Magic', { cost: () => Infinity }) < 0.01, "runes nothing you can do makes: next to nothing");
+  assert.equal(sustainedXp(r, 'Magic', null), 1000);
+});
+
+test('the spell for a run: a weaker one whose runes you have beats one you would make thousands of runes for', () => {
+  const levels = at(30);
+  withSave({ levels }, () => {
+    const owned = new Map([[ID('FireStaff'), 1]]);
+    const enemy = buildEnemy(gd, gd.enemies[0]);
+    const pick = (chaos, supplied) => {
+      const bank = { [ID('FireStaff')]: 1, [ID('FireRune')]: 1e6, [ID('MindRune')]: 1e6, [ID('RuneEssence')]: 1e6, [ID('ChaosRune')]: chaos };
+      const supply = supplied ? fightSupply(producerIndex(gd, levels), bank, { xp: 100_000 }) : null;
+      return scoreGear(gd, { style: 'Magic', gear: [ID('FireStaff')], owned, levels, bank, enemy, food: ID('Shrimp'), skill: 'Magic', supply }).kit.spell.id;
+    };
+    assert.equal(pick(5, false), 'FireBolt', 'without counting supplies: the strongest you have a cast of');
+    assert.equal(pick(5, true), 'FireStrike', 'Fire Bolt would need thousands of Chaos Runes made first');
+    assert.equal(pick(1e6, true), 'FireBolt', 'with the Chaos Runes in the bank');
+  });
+});
+
+test('a fight in a plan uses up its runes and food: the plan makes what you are short of first, and older plans are made again', () => {
+  const levels = at(40);
+  const bank = { [ID('RuneEssence')]: 100_000, [ID('Shrimp')]: 10_000, [ID('FireRune')]: 100 };
+  withSave({ levels, bank }, () => {
+    const xp = xpAt(levels);
+    const fight = { enemy: gd.enemies[0].id, area: null, style: 'Magic', stance: 'Offensive', skill: 'Magic', spell: 'FireBolt', gear: [ID('FireStaff')], food: ID('Shrimp'),
+      killsPerHour: 1000, xpPerHour: { Magic: 5000, Hitpoints: 1600 }, profitPerHour: 0,
+      supplies: [{ item: ID('FireRune'), perHour: 3000, kind: 'rune' }, { item: ID('ChaosRune'), perHour: 1000, kind: 'rune' }, { item: ID('Shrimp'), perHour: 20, kind: 'food' }] };
+    const m = fightMethod(gd, fight);
+    assert.deepEqual(computeRates(gd, m, 40).inputs.map((i) => [i.item, i.perHour]), fight.supplies.map((s) => [s.item, s.perHour]));
+    const extras = [{ kind: 'combat', id: 'goal|Magic|42', skill: 'Magic', to: 42, item: null, itemSource: null, yours: true, value: 1, fight, reasons: [{ kind: 'goal', gain: 1, text: 'Your goal: Magic 42' }] }];
+    const route = planRoute(gd, { levels, xp, bank, extras });
+    const leg = route.legs[0];
+    assert.equal(leg.id, 'goal|Magic|42');
+    const fightAt = leg.steps.findIndex((st) => st.method.kind === 'fight');
+    const fightHours = leg.steps[fightAt].hours;
+    for (const rune of ['FireRune', 'ChaosRune']) {
+      const at = leg.steps.findIndex((st) => st.item === ID(rune));
+      assert.ok(at >= 0 && at < fightAt, `${rune} is made before the fight`);
+      assert.ok(leg.steps[at].supply);
+      const uses = fight.supplies.find((s) => s.item === ID(rune)).perHour * fightHours;
+      assert.ok(leg.steps[at].qty >= uses - (bank[ID(rune)] ?? 0) - 1, `${rune}: enough for the fight`);
+    }
+    assert.ok(!leg.steps.some((st) => st.item === ID('Shrimp')), 'the bank has the food');
+    assert.ok(leg.hours > fightHours * 1.2, 'making the runes takes time too');
+    // Kept: the fight step knows what it uses, and you start by making runes (you have no Chaos Runes).
+    const locked = JSON.parse(JSON.stringify(lockRoute(route)));
+    const p = routeProgress(gd, locked, { levels, xp, bank });
+    assert.equal(p.step.method.skill, 'Runecrafting');
+    const kept = p.legs[0].steps.find((st) => st.method.kind === 'fight');
+    assert.equal(kept.method.spell, 'FireBolt');
+    assert.ok(kept.uses.get(ID('ChaosRune')) > 0);
+    // A plan kept from before fights counted what they use: made again.
+    delete locked.legs[0].steps.find((st) => st.fight).fight.supplies;
+    assert.ok(routeProgress(gd, locked, { levels, xp, bank }).broken);
+  });
 });
 
 test('your own goals go first, all the way to your target', () => {

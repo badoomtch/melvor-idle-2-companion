@@ -43,6 +43,8 @@ export function lockRoute(route, { madeAt = Date.now(), speed = null } = {}) {
         xpGain: st.xpGain,
         toLevel: st.toLevel ?? null,
         limitedBy: st.limitedBy ?? null,
+        // Gets what a fight uses up (runes, ammo, food), before it.
+        supply: !!st.supply,
         // A fight: what it takes to make its method again after a restart.
         fight: st.method.kind === 'fight' ? fightData(st.method) : null,
         lasts: Number.isFinite(st.lasts) ? st.lasts : null,
@@ -73,7 +75,8 @@ export function routeProgress(gd, locked, { levels, xp, bank, current = null, ma
   let broken = false;
   const legs = locked.legs.map((leg) => {
     const steps = leg.steps.map((saved) => {
-      const method = gd.methodByKey.get(saved.method) ?? (saved.fight ? fightMethod(gd, saved.fight) : null);
+      // A fight kept from before plans counted what fights use up (runes, ammo, food) is planned again.
+      const method = saved.fight ? (saved.fight.supplies ? fightMethod(gd, saved.fight) : null) : gd.methodByKey.get(saved.method);
       if (!method) {
         broken = true;
         return null;
@@ -202,7 +205,7 @@ export function routeProgress(gd, locked, { levels, xp, bank, current = null, ma
                 if (twin) {
                   twin.left = { actions: twin.left.actions + part.actions, qty: (twin.left.qty ?? 0) + part.qty, hours: twin.left.hours + part.hours };
                   twin.extra = (twin.extra ?? 0) + part.qty;
-                } else extra.push(part);
+                } else extra.push({ ...part, supply: trains(st) });
               }
               leg.steps.splice(leg.steps.indexOf(st), 0, ...extra);
               for (const u of top.uses) stock[u.item] = (stock[u.item] ?? 0) - u.qty;

@@ -25,6 +25,22 @@ function withSave({ mods = null, bonuses = null }, fn) {
   }
 }
 
+test('rune costs: a wand or set cuts one rune a cast, never below 1, and a spell-only cut counts only for that spell', () => {
+  const ID = (id) => `MelvorBase:${id}`;
+  const spell = (id) => gd.combat.spells.find((x) => x.id === id);
+  const costs = (gear, s) => Object.fromEntries(buildPlayer(gd, { gear: gear.map(ID), stance: 'Offensive', spell: spell(s), levels: at(99) }).runeCosts.spell.map((r) => [r.item.split(':')[1], r.qty]));
+  assert.deepEqual(costs(['AirBattlewand'], 'AirBolt'), { AirRune: 2, ChaosRune: 1 }, 'Air Bolt is 3 Air and 1 Chaos; the battlewand takes 1 Air off');
+  assert.deepEqual(costs(['AirFuryWand'], 'AirStrike'), { AirRune: 1, MindRune: 1 }, '2 Air less 3 stops at 1');
+  const set = gd.combat.sets.find((x) => x.name === 'Elemental Wizard');
+  assert.deepEqual(costs(['AirBattlewand', ...set.items.slice(0, 3).map((i) => i.split(':')[1])], 'AirBolt'), { AirRune: 1, ChaosRune: 1 }, 'three pieces of the set take another off');
+  assert.deepEqual(costs(['TornadicStaff'], 'AirBolt'), { AirRune: 3, ChaosRune: 1 }, 'its cut is for Gust only');
+  // The fight uses them up at the cut cost.
+  const p = buildPlayer(gd, { gear: [ID('AirBattlewand')], stance: 'Offensive', spell: spell('AirBolt'), levels: at(99) });
+  const r = fight(gd, p, buildEnemy(gd, enemyOf('Treant')));
+  const per = Object.fromEntries(r.runesPerHour.map((x) => [x.item.split(':')[1], x.perHour]));
+  close(per.AirRune, 2 * per.ChaosRune);
+});
+
 test('hits to kill: armour is on until a hit breaks it, and the killing blow is capped at the HP left', () => {
   // 10 HP, hits of 6 or 12: half the time one hit, otherwise a second (1.5), not 10 / 9.
   close(hitsToKill(10, [{ d: 6, p: 0.5 }, { d: 12, p: 0.5 }], [{ d: 6, p: 0.5 }, { d: 12, p: 0.5 }]).hits, 1.5);

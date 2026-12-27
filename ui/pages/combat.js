@@ -1,6 +1,6 @@
 // Combat: best gear you own per style and where to fight with it.
-import { producerIndex } from '/engine/advisor.js';
-import { buildEnemy, buildPlayer, castableImbuements, castableSpells, fight, fightableEnemies, ownedEquipment, pickFood, recommendStyle, savedLoadouts, STYLES, xpOf } from '/engine/combat.js';
+import { fightSupply, obtainEach, producerIndex } from '/engine/advisor.js';
+import { buildEnemy, buildPlayer, castableImbuements, castableSpells, fight, fightableEnemies, ownedEquipment, pickFood, recommendStyle, savedLoadouts, scoreGear, STYLES, sustainedXp, xpOf } from '/engine/combat.js';
 import { dungeonRun } from '/engine/dungeons.js';
 import { foodOptions } from '/engine/food.js';
 import { combatFoodMods } from '/engine/gamedata.js';
@@ -24,10 +24,11 @@ const BONUS_WORDS = {
   FlatCriticalHitChance: (v) => `${signedPct(v)} crit chance`,
   EffectDamageTaken: (v) => `${signedPct(v)} damage from effects`,
   EffectAvoidanceChance: (v) => `${signedPct(v)} effect avoidance`,
+  FlatRuneCost: (v, m) => `${signedNum(v)} ${m.rune ? m.rune.split(':').pop().replace(/([a-z])([A-Z])/g, '$1 $2') : 'rune'} a cast`,
 };
 const signedNum = (v) => `${v > 0 ? '+' : '−'}${Math.abs(v)}`;
 const signedPct = (v) => `${v > 0 ? '+' : '−'}${pct(Math.abs(v), Number.isInteger(Math.round(Math.abs(v) * 1000) / 10) ? 0 : 1)}`;
-export const bonusText = (mods) => mods.map((m) => BONUS_WORDS[m.stat]?.(m.value)).filter(Boolean).join(', ');
+export const bonusText = (mods) => mods.map((m) => BONUS_WORDS[m.stat]?.(m.value, m)).filter(Boolean).join(', ');
 
 // A special attack in a line: how often, its hits and what they apply ("25% of turns: 2 hits of 65%, 15% Bleed per hit").
 function specialText(gd, a) {
@@ -92,6 +93,11 @@ export function combatSetup(ctx) {
   };
 }
 
+// Runes and ammo for an hour of a fight: the bank first, then the time to make the rest (fightSupply).
+export const combatSupply = (ctx) => memo('combat:supply', saveKey(ctx), () => fightSupply(producers(ctx), ctx.stock ?? ctx.bank));
+
+// Spells and ammo are picked by the XP you keep once making what an hour uses beyond your bank is
+// counted, so a spell you have runes for a minute of doesn't come out on top.
 export function combatRecommendation(ctx, style, { skill = null, targetId = null } = {}) {
   const { gd } = ctx;
   const { saved, owned, food } = combatSetup(ctx);
@@ -100,8 +106,11 @@ export function combatRecommendation(ctx, style, { skill = null, targetId = null
   // Magic counts the imbuement you have selected (while you have its runes).
   const imbuement = style === 'Magic' ? ctx.save.combat?.imbuement ?? null : null;
   return cachedRecommendation(ctx, `${style}|${skill}|${target?.id}|${food}|${imbuement}|${JSON.stringify(ctx.levels)}`, () =>
-    recommendStyle(gd, { style, owned, levels: ctx.levels, bank: ctx.bank, food, saved: saved[style], skill, imbuement, target: target && targetArea ? { enemy: target, area: targetArea } : null }));
+    recommendStyle(gd, { style, owned, levels: ctx.levels, bank: ctx.bank, food, saved: saved[style], skill, imbuement, supply: combatSupply(ctx), target: target && targetArea ? { enemy: target, area: targetArea } : null }));
 }
+
+// XP an hour of your time on a fight, counting the time to make the runes and ammo it uses beyond your bank.
+export const keptXp = (ctx, f, skill) => sustainedXp(f.result, skill, combatSupply(ctx), f.player?.ammoId ?? null);
 
 // How long food, ammo and runes keep a fight going.
 export function fightHours(ctx, f, food) {
@@ -127,30 +136,32 @@ export function styleOptions(ctx, { skill = null, target = null } = {}) {
     const r = g?.result;
     const here = !target || g?.enemy?.id === target.id;
     const why = !g ? 'no setup you can use' : !here ? `can't fight ${target.name} this way` : r.immune ? `${target?.name ?? g.enemy.name} is immune` : r.risky ? 'too risky with this gear' : null;
-    return { style, g, r, why, xp: why ? 0 : xpOf(r, skill) };
+    // `xp` while fighting; `kept` counting the time to make the runes and ammo an hour uses beyond your bank.
+    return { style, g, r, why, xp: why ? 0 : xpOf(r, skill), kept: why ? 0 : keptXp(ctx, g, skill) };
   });
 }
 
 function adviceCard(ctx, { currentStyle, skill, target }) {
   const { gd } = ctx;
   const rows = styleOptions(ctx, { skill, target });
-  const usable = rows.filter((x) => x.xp > 0).sort((a, b) => b.xp - a.xp);
+  // Ranked by the XP you keep: a style that needs runes or ammo made counts the time to make them.
+  const usable = rows.filter((x) => x.kept > 0).sort((a, b) => b.kept - a.kept);
   if (!usable.length) return '';
   const best = usable[0];
   const mine = rows.find((x) => x.style === currentStyle);
   const unit = `${skill ? `${esc(skillName(ctx, skill))} ` : ''}XP/h`;
   const on = (x) => (target ? esc(target.name) : esc(x.g.enemy.name));
   let verdict;
-  if (best.style === currentStyle || (mine?.xp > 0 && best.xp < mine.xp * 1.05)) {
-    const keep = mine?.xp > 0 ? mine : best;
-    verdict = `<div class="verdict good"><strong>${target ? `Keep using ${keep.style} on ${on(keep)}.` : `${keep.style} is your best style: ${on(keep)}.`}</strong>${num(keep.xp)} ${unit} with the best ${keep.style.toLowerCase()} gear you own${usable.length > 1 ? `, the most of any style${best !== keep ? ' (within 5%)' : ''}` : ''}.</div>`;
+  if (best.style === currentStyle || (mine?.kept > 0 && best.kept < mine.kept * 1.05)) {
+    const keep = mine?.kept > 0 ? mine : best;
+    verdict = `<div class="verdict good"><strong>${target ? `Keep using ${keep.style} on ${on(keep)}.` : `${keep.style} is your best style: ${on(keep)}.`}</strong>${num(keep.kept)} ${unit} with the best ${keep.style.toLowerCase()} gear you own${usable.length > 1 ? `, the most of any style${best !== keep ? ' (within 5%)' : ''}` : ''}.</div>`;
   } else {
-    const gain = mine?.xp > 0 ? ` ${pct(best.xp / mine.xp - 1, 0)} more XP.` : '';
-    verdict = `<div class="verdict warn"><strong>Switch to ${best.style}${target ? ` for ${on(best)}` : `: ${on(best)}`}.${gain}</strong>${num(best.xp)} ${unit} with the best ${best.style.toLowerCase()} gear you own${mine?.xp > 0 ? `, against ${num(mine.xp)} with ${mine.style}${target ? '' : ` on ${on(mine)}`}` : mine?.why ? `. ${mine.style}: ${esc(mine.why)}` : ''}.
+    const gain = mine?.kept > 0 ? ` ${pct(best.kept / mine.kept - 1, 0)} more XP.` : '';
+    verdict = `<div class="verdict warn"><strong>Switch to ${best.style}${target ? ` for ${on(best)}` : `: ${on(best)}`}.${gain}</strong>${num(best.kept)} ${unit} with the best ${best.style.toLowerCase()} gear you own${mine?.kept > 0 ? `, against ${num(mine.kept)} with ${mine.style}${target ? '' : ` on ${on(mine)}`}` : mine?.why ? `. ${mine.style}: ${esc(mine.why)}` : ''}.
       <span class="sub"><button class="link" data-action="combatStyle" data-value="${best.style}">See the ${best.style.toLowerCase()} gear</button></span></div>`;
   }
   // Why, in the fight's numbers: against the style you use now (or the next best).
-  const other = best.style !== currentStyle && mine?.xp > 0 ? mine : usable[1];
+  const other = best.style !== currentStyle && mine?.kept > 0 ? mine : usable[1];
   const reasons = [];
   if (other && target) {
     const a = other.r;
@@ -168,16 +179,16 @@ function adviceCard(ctx, { currentStyle, skill, target }) {
   const triangle = edge ? `${best.style} has the edge on ${es.toLowerCase()} attackers like ${esc(target.name)}: ${pct(edge.maxHit, 0)} more max hit and ${pct(edge.resistance, 0)} more damage reduction.` : '';
   const whyLine = reasons.length || triangle || downside ? `<p class="small" style="margin-top:8px">${reasons.length ? `Against ${esc(other.style)}: ${esc(reasons.join(', '))}. ` : ''}${downside}${triangle}</p>` : '';
   // The best fight anywhere, when it's clearly more than this one.
-  const anywhere = target ? STYLES.map((style) => combatRecommendation(ctx, style, { skill })).filter((rec) => rec?.gear?.result && !rec.gear.result.risky).map((rec) => ({ style: rec.style, enemy: rec.gear.enemy, xp: xpOf(rec.gear.result, skill) })).sort((a, b) => b.xp - a.xp)[0] : null;
-  const elsewhere = anywhere && anywhere.enemy.id !== target.id && anywhere.xp > best.xp * 1.1
+  const anywhere = target ? STYLES.map((style) => combatRecommendation(ctx, style, { skill })).filter((rec) => rec?.gear?.result && !rec.gear.result.risky).map((rec) => ({ style: rec.style, enemy: rec.gear.enemy, xp: keptXp(ctx, rec.gear, skill) })).sort((a, b) => b.xp - a.xp)[0] : null;
+  const elsewhere = anywhere && anywhere.enemy.id !== target.id && anywhere.xp > best.kept * 1.1
     ? `<p class="small accent-text" style="margin-top:8px">For more XP anywhere: ${esc(anywhere.enemy.name)} with ${anywhere.style}, ${num(anywhere.xp)} ${unit}. <button class="link" data-action="combatTarget" data-style="${anywhere.style}" data-enemy="${esc(anywhere.enemy.id)}">Show it</button></p>`
     : '';
   const body = rows.map((x) => `<tr${x === best ? ' class="best"' : ''}>
       <td>${x.style}${x.style === currentStyle ? ' <span class="muted small">(equipped)</span>' : ''}${x === best ? ' <span class="pill good">Best</span>' : ''}${!target && x.g ? `<span class="sub muted small">on ${esc(x.g.enemy.name)}</span>` : ''}</td>
-      ${x.why ? `<td colspan="4" class="muted small">${esc(x.why[0].toUpperCase() + x.why.slice(1))}</td>` : `<td class="num">${num(x.xp)}</td><td class="num">${secs(x.r.killSeconds)}</td><td class="num">${pct(x.r.hitChance)}</td><td class="num">${num(x.r.foodPerHour ?? 0)}</td>`}</tr>`);
+      ${x.why ? `<td colspan="4" class="muted small">${esc(x.why[0].toUpperCase() + x.why.slice(1))}</td>` : `<td class="num">${num(x.kept)}${x.kept < x.xp * 0.99 ? `<span class="sub muted small">${num(x.xp)} while fighting</span>` : ''}</td><td class="num">${secs(x.r.killSeconds)}</td><td class="num">${pct(x.r.hitChance)}</td><td class="num">${num(x.r.foodPerHour ?? 0)}</td>`}</tr>`);
   return card(`What we recommend${target ? ` against ${esc(target.name)}` : ''}`, `${verdict}${whyLine}${elsewhere}
     ${table(['Style', `#${unit}`, '#Kill', '#You hit', '#Food/h'], body)}
-    <p class="small muted" style="margin-top:6px">Each style with the best gear you own ${target ? `for ${esc(target.name)}` : 'for its best fight'}, from your bank and loadouts.</p>`, ' style="margin-bottom:12px"');
+    <p class="small muted" style="margin-top:6px">Each style with the best gear you own ${target ? `for ${esc(target.name)}` : 'for its best fight'}, from your bank and loadouts. XP/h counts the time to make the runes and ammo an hour uses that your bank doesn't cover.</p>`, ' style="margin-bottom:12px"');
 }
 
 export function combat(ctx) {
@@ -270,8 +281,14 @@ function gearCard(ctx, rec, saved, { skill, food, targeted, fighting }) {
   const vs = rec.fights.find((f) => f.enemy.id === g.enemy.id);
   // Your loadout against the same enemy, and with one piece changed: why each swap is worth it.
   const weaponOf = (gear) => gear.find((id) => gd.items[id]?.equip?.type === 'Weapon');
+  // The spell picked above while the weapon can cast it, so swaps compare the gear alone.
+  const spellFor = (gear) => {
+    if (rec.style !== 'Magic') return null;
+    const elements = gd.items[weaponOf(gear)]?.equip?.weapon?.elements ?? [];
+    return g.spell && elements.includes(g.spell.element) ? g.spell : castableSpells(gd, weaponOf(gear), ctx.levels, ctx.bank)[0] ?? null;
+  };
   const fightWith = (gear, stance) => {
-    const spell = rec.style === 'Magic' ? castableSpells(gd, weaponOf(gear), ctx.levels, ctx.bank)[0] ?? null : null;
+    const spell = spellFor(gear);
     return fight(gd, buildPlayer(gd, { gear, stance, spell, imbuement: g.imbuement, levels: ctx.levels, darkness: vs.area.darkness, area: vs.area, food }), buildEnemy(gd, vs.enemy), { food });
   };
   const mine = saved && vs ? fightWith(saved.gear, saved.stance) : null;
@@ -330,6 +347,9 @@ function gearCard(ctx, rec, saved, { skill, food, targeted, fighting }) {
   const specials = (p.attacks ?? []).filter((a) => a.id !== 'Normal');
   const specialLines = specials.map((a) => `<p class="small" style="margin-top:4px">Special: <strong>${esc(a.name)}</strong> <span class="muted">${esc(specialText(gd, a))}</span></p>`).join('');
   const foodBonus = bonusText(combatFoodMods(gd, food));
+  // The spell the game has selected, when it isn't this one.
+  const selected = g.spell && ctx.save.combat?.spell ? gd.combat.spells.find((x) => x.id === String(ctx.save.combat.spell).split(':').pop()) : null;
+  const switchSpell = selected && selected.id !== g.spell.id ? `<span class="sub small">Select it in the game: you have ${esc(selected.name)} selected.</span>` : '';
   const onIt = targeted && fighting?.id === g.enemy?.id;
   const back = fighting && !onIt ? ` · <button class="link" data-action="combatTarget" data-style="${rec.style}" data-enemy="${esc(fighting.id)}">Use what you're fighting (${esc(fighting.name)})</button>` : '';
   const target = g.enemy
@@ -337,7 +357,7 @@ function gearCard(ctx, rec, saved, { skill, food, targeted, fighting }) {
     : '';
   return card(`Best ${esc(rec.style.toLowerCase())} gear you own`, `${target}<ul class="list-plain gear-list">${rows.join('')}</ul>`)
     + card('With this gear', `${compare}
-    <p class="small" style="margin-top:8px">Stance: <strong>${esc(st.name)}</strong> <span class="muted">(XP to ${xpTo})</span>${g.spell ? ` · Spell: ${iconImg(g.spell.icon, 'icon sm')}<strong>${esc(g.spell.name)}</strong> <span class="muted">(max hit ${g.spell.maxHit})</span>` : ''}</p>
+    <p class="small" style="margin-top:8px">Stance: <strong>${esc(st.name)}</strong> <span class="muted">(XP to ${xpTo})</span>${g.spell ? ` · Spell: ${iconImg(g.spell.icon, 'icon sm')}<strong>${esc(g.spell.name)}</strong> <span class="muted">(max hit ${g.spell.maxHit}, picked by the XP you keep once making its runes is counted)</span>${switchSpell}` : ''}</p>
     ${imbuementText(ctx, rec, vs, { skill, food })}
     ${specialLines}
     ${foodBonus ? `<p class="small" style="margin-top:4px">Food: ${itemLink(ctx, food)} <span class="muted">${esc(foodBonus)} while it's selected (counted)</span></p>` : ''}
@@ -436,7 +456,7 @@ function upgradesCard(ctx, rec, { skill, food }) {
   const { gd } = ctx;
   if (!rec.gear?.enemy) return '';
   const up = memo(`combat:upgrades|${rec.style}|${skill}|${food}|${rec.gear.enemy.id}`, saveKey(ctx), () =>
-    gearUpgrades(gd, { rec, owned: combatSetup(ctx).owned, levels: ctx.levels, bank: ctx.stock ?? {}, food, skill, index: producers(ctx), purchased: ctx.save.shopPurchases ?? {}, wallet: { GoldPieces: ctx.save.header.gp ?? 0 }, xp: ctx.xp ?? {}, combatXp: combatXpRates(ctx), itemUpgrades: true, includeOwned: true }));
+    gearUpgrades(gd, { rec, owned: combatSetup(ctx).owned, levels: ctx.levels, bank: ctx.stock ?? {}, food, skill, index: producers(ctx), purchased: ctx.save.shopPurchases ?? {}, wallet: { GoldPieces: ctx.save.header.gp ?? 0 }, xp: ctx.xp ?? {}, combatXp: combatXpRates(ctx), itemUpgrades: true, includeOwned: true, supply: combatSupply(ctx) }));
   const line = (row, extra = '') => `<li><span>${itemLink(ctx, row.item)} <span class="pill good">${esc(gainText(row))}</span>${extra}
       ${whyText(row)}<span class="sub small">${upgradeSource(ctx, row)}</span><span class="sub muted small">${esc(gd.combat.slots.find((s) => s.id === row.slot)?.name ?? row.slot)}: replaces ${row.replaces ? esc(gd.itemName(row.replaces)) : 'nothing'}</span></span>`;
   const ready = up.ready.slice(0, 8).map((row) => `${line(row)}<span class="num">${row.source.hours > 1 / 60 ? duration(row.source.hours) : 'Now'}</span></li>`);
@@ -505,13 +525,24 @@ function prayerLasts(ctx, r) {
 }
 
 // How long bank stock lasts at a fight's usage.
+// What a fight uses up and how long you have of each; for runes and ammo that run out within the hour,
+// the quickest way to make an hour's worth (the bank first, then gathering or making the rest).
 function supplies(ctx, f, food) {
-  const { gd } = ctx;
   const r = f.result;
+  const stock = ctx.stock ?? ctx.bank;
+  const uses = [...(r.ammoPerHour > 0 ? [{ item: f.player.ammoId, perHour: r.ammoPerHour }] : []), ...r.runesPerHour];
+  const short = uses.filter((u) => (stock[u.item] ?? 0) < u.perHour);
+  const got = short.length ? obtainEach(producers(ctx), new Map(Object.entries(stock)), short.map((u) => ({ item: u.item, qty: u.perHour }))) : [];
+  const how = new Map(got.map((x) => [x.item, x]));
+  const more = (item) => {
+    const x = how.get(item);
+    if (!x || x.short <= 0) return '';
+    if (!x.method) return '<span class="sub small warn-text">Nothing you can do yet makes more.</span>';
+    return `<span class="sub small">For an hour: ${[...x.needs, { item, qty: x.short, method: x.method, makes: x.makes }].map((n) => gatherStep(ctx, n)).join(', then ')} <span class="muted">(about ${duration(x.hours)})</span></span>`;
+  };
   const lines = [];
-  if (r.foodPerHour > 0) lines.push(`${itemLink(ctx, food)} ${num(r.foodPerHour)}/h · lasts ${duration((ctx.bank[food] ?? 0) / r.foodPerHour)}`);
-  if (r.ammoPerHour > 0) lines.push(`${itemLink(ctx, f.player.ammoId)} ${num(r.ammoPerHour)}/h · lasts ${duration((ctx.bank[f.player.ammoId] ?? 0) / r.ammoPerHour)}`);
-  for (const rune of r.runesPerHour) lines.push(`${itemLink(ctx, rune.item)} ${num(rune.perHour)}/h · lasts ${duration((ctx.bank[rune.item] ?? 0) / rune.perHour)}`);
+  if (r.foodPerHour > 0) lines.push(`${itemLink(ctx, food)} ${num(r.foodPerHour)}/h · lasts ${duration((stock[food] ?? 0) / r.foodPerHour)}`);
+  for (const u of uses) lines.push(`${itemLink(ctx, u.item)} ${num(u.perHour)}/h · lasts ${duration((stock[u.item] ?? 0) / u.perHour)}${more(u.item)}`);
   return lines.length ? `<ul>${lines.map((l) => `<li>${l}</li>`).join('')}</ul>` : '<p class="muted small">Nothing used up.</p>';
 }
 

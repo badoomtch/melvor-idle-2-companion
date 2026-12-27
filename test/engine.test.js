@@ -461,18 +461,22 @@ test('Mastery Guild: a rank needs its share of all points, and every rank reache
 });
 
 test('Mastery "get an item" tasks count from the items that skill has ever given you, as the game does', () => {
-  // The game saves these tasks with no progress (ActionGainItem), and its Mastery Guild counts them
-  // from <Skill>ItemGained: on a real save that matched the game's points and tasks per category exactly.
+  // The game's Mastery Guild counts them from <Skill>ItemGained: on a real save that matched the game's
+  // points and tasks per category exactly. Since 0.11.9 the tasks say so (an item statistic condition).
   const tasks = gd.raw.mastery.Thieving.tasks;
-  const one = tasks.find((t) => t.goal?.type === 'ActionGainItem' && t.goal.item === 'MelvorBase:BanditGloves' && t.goal.max === 1);
-  const four = tasks.find((t) => t.goal?.type === 'ActionGainItem' && t.goal.item === 'MelvorBase:BanditGloves' && t.goal.max === 4);
+  const gloves = (n) => tasks.find((t) => t.condition?.type === 'itemStat' && t.condition.stat === 'ThievingItemGained' && t.condition.item === 'BanditGloves' && t.condition.value === n);
+  const one = gloves(1);
+  const four = gloves(4);
   assert.ok(one && four);
   const saved = { goalComplete: null, triggerMet: true, noGoal: true };
   const ctx = (gained) => ({ save: { statistics: { ThievingItemGained: { BanditGloves: gained } } }, levels: {}, skill: 'Thieving' });
   assert.equal(taskDone(gd, one, saved, ctx(0)), false);
   assert.equal(taskDone(gd, one, saved, ctx(2)), true, 'two Bandit Gloves from Thieving: "Get 1" is done');
   assert.equal(taskDone(gd, four, saved, ctx(2)), false);
-  assert.equal(goalProgress(four, saved, ctx(2)), 2);
+  // Before 0.11.9 they were goals saved with no progress (ActionGainItem), counted the same way.
+  const old = { id: 'Old', points: 3, goal: { type: 'ActionGainItem', max: 4, item: 'MelvorBase:BanditGloves' } };
+  assert.equal(goalProgress(old, saved, ctx(2)), 2);
+  assert.equal(taskDone(gd, old, saved, ctx(4)), true);
   // Gloves from somewhere else don't count: it's Thieving's own statistic.
   assert.equal(taskDone(gd, one, saved, { save: { statistics: { CombatItemGained: { BanditGloves: 3 } } }, levels: {}, skill: 'Thieving' }), false);
   // Other goals still go by their saved progress, which counts as complete at the target.

@@ -96,10 +96,11 @@ function* goalFights(gd, goal, fights, rate) {
 
 // The quickest way to make `remaining` progress on a goal now: { hours, how } or { hours: null, needs }.
 // Methods that can kill you while left running (idleDanger) are left out like risky fights; when only
-// those can do it, the quickest comes back as `handsOn`, timed as if you eat by hand.
+// those can do it, the quickest comes back as `handsOn`, timed as if you eat by hand. `goal.from` limits an
+// item goal to the skill that has to give it (`Combat`: fights only), as the game's <Skill>ItemGained counts.
 function timeGoal(gd, goal, remaining, { levels, stock, index, fights }) {
   if (goal.methods || goal.item) {
-    const methods = goal.methods ? goal.methods.map((k) => gd.methodByKey.get(k)).filter(Boolean) : methodsGiving(gd, goal.item);
+    const methods = goal.methods ? goal.methods.map((k) => gd.methodByKey.get(k)).filter(Boolean) : methodsGiving(gd, goal.item).filter((m) => !goal.from || m.skill === goal.from);
     let best = null;
     let handsOn = null;
     let needs = null;
@@ -133,7 +134,7 @@ function timeGoal(gd, goal, remaining, { levels, stock, index, fights }) {
       }
     }
     // An item that drops in fights you can do safely.
-    if (goal.item && fights) {
+    if (goal.item && fights && (!goal.from || goal.from === 'Combat')) {
       for (const { f, style, perHour } of goalFights(gd, {}, fights, (r) => (r.loot?.items ?? []).filter((x) => x.item === goal.item).reduce((sum, x) => sum + x.qty, 0) * r.killsPerHour)) {
         const hours = remaining / perHour;
         if (!best || hours < best.hours) best = { hours, how: { enemy: f.enemy, style, xpPerHour: f.result.xpPerHour } };
@@ -192,6 +193,16 @@ export function masteryPlan(gd, save, levels, { bank = null, fights = null, inde
     return levelHours.get(key);
   };
 
+  // A goal at the best rate you have now. Locked behind a skilling level: the time to get there (a long
+  // way off, so as if you had the materials), then the goal at that level.
+  const timeClimbing = (goal, remaining) => {
+    const t = timeGoal(gd, goal, remaining, { levels, stock, index: getIndex, fights });
+    if (t.hours != null || !t.needs || !gd.trainableSkills.includes(t.needs.skill)) return t;
+    const climb = climbTo(t.needs.skill, t.needs.level);
+    const there = Number.isFinite(climb) ? timeGoal(gd, goal, remaining, { levels: { ...levels, [t.needs.skill]: t.needs.level }, stock, index: getIndex, fights }) : null;
+    return there?.hours != null ? { ...there, hours: climb + there.hours, needs: t.needs, climb } : t;
+  };
+
   const out = [];
   for (const [skill, st] of Object.entries(status)) {
     if (only && skill !== only) continue;
@@ -205,14 +216,7 @@ export function masteryPlan(gd, save, levels, { bank = null, fights = null, inde
       // The goal: what's left at the best rate you have now.
       if (!goalMet(task, s, ctx)) {
         const progress = goalProgress(task, s, ctx);
-        let t = timeGoal(gd, task.goal, task.goal.max - progress, { levels, stock, index: getIndex, fights });
-        // Locked behind a skilling level: the time to get there (a long way off, so as if you had the
-        // materials), then the task at that level.
-        if (t.hours == null && t.needs && gd.trainableSkills.includes(t.needs.skill)) {
-          const climb = climbTo(t.needs.skill, t.needs.level);
-          const there = Number.isFinite(climb) ? timeGoal(gd, task.goal, task.goal.max - progress, { levels: { ...levels, [t.needs.skill]: t.needs.level }, stock, index: getIndex, fights }) : null;
-          if (there?.hours != null) t = { ...there, hours: climb + there.hours, needs: t.needs, climb };
-        }
+        let t = timeClimbing(task.goal, task.goal.max - progress);
         // Only something that can kill you left running does it: timed as if you eat by hand, kept out of plans.
         if (t.hours == null && t.handsOn) {
           row.handsOn = t.handsOn.danger;
@@ -238,7 +242,9 @@ export function masteryPlan(gd, save, levels, { bank = null, fights = null, inde
           if (!row.progress) row.progress = { done: gd.levelOf(levels, c.skill), of: c.level, level: true };
         } else if (c.type === 'itemStat') {
           const have = save?.statistics?.[c.stat]?.[c.item] ?? save?.statistics?.[c.stat]?.[`MelvorBase:${c.item}`] ?? 0;
-          let t = timeGoal(gd, { item: `MelvorBase:${c.item}` }, Math.max(0, c.value - have), { levels, stock, index: getIndex, fights });
+          // Counted from what one skill gives you (ThievingItemGained, CombatItemGained...): only that skill does it.
+          const from = /^(\w+)ItemGained$/.exec(c.stat)?.[1] ?? null;
+          let t = timeClimbing({ item: `MelvorBase:${c.item}`, from }, Math.max(0, c.value - have));
           if (t.hours == null && t.handsOn) {
             row.handsOn ??= t.handsOn.danger;
             t = t.handsOn;

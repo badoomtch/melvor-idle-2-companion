@@ -4,7 +4,7 @@
 // the materials or a way to gather them). Items that need more levels (to make, upgrade or wear) come
 // back as "soon", with the time to those levels. Isomorphic.
 import { hoursToLevel, obtain } from './advisor.js';
-import { buildEnemy, scoreGear, weaponStyles, xpOf } from './combat.js';
+import { buildEnemy, scoreGear, sustainedXp, weaponStyles, xpOf } from './combat.js';
 import { GP, purchaseStatus } from './gamedata.js';
 import { idleDanger } from './idle-danger.js';
 import { upgradeNeeds } from './item-upgrades.js';
@@ -30,16 +30,19 @@ const missingLevels = (gd, requires, levels) => (requires ?? []).filter((r) => r
  * @param itemUpgrades also count upgrades in the bank (source type 'upgrade': { upgrade, times, hours,
  *   gather }); off until the page shows them
  * @param includeOwned also gear you own but can't wear yet (source type 'own'): always "a few levels away"
+ * @param supply the one `rec` was made with (fightSupply()), so each swap picks its spell and ammo the same way
  * @returns { ready: rows you can get now, soon: rows a few levels away }; each row: { item, slot, replaces,
  *   gain, gainShare, source: { type: 'make'|'buy'|'drop'|'upgrade'|'own', hours, ... }, needs: [{ skill, level, hours }], levelHours }
  */
-export function gearUpgrades(gd, { rec, owned, levels, bank = {}, food = null, skill = null, index, purchased = {}, wallet = null, xp = {}, combatXp = null, itemUpgrades = false, includeOwned = false }) {
+export function gearUpgrades(gd, { rec, owned, levels, bank = {}, food = null, skill = null, index, purchased = {}, wallet = null, xp = {}, combatXp = null, itemUpgrades = false, includeOwned = false, supply = null }) {
   const g = rec?.gear;
   if (!g?.enemy) return { ready: [], soon: [] };
   const style = rec.style;
   const enemy = buildEnemy(gd, g.enemy);
   const base = xpOf(g.result, skill);
   if (!(base > 0)) return { ready: [], soon: [] };
+  // With `supply`, gear is compared on the XP you keep once making its runes and ammo is counted.
+  const kept = supply ? sustainedXp(g.result, skill, supply, g.player?.ammoId ?? null) : base;
   const stock = new Map(Object.entries(bank));
   const slotOpen = (slot) => (slot.requires ?? []).every((r) => r.type === 'level' && gd.levelOf(levels, r.skill) >= r.level);
   const twoHanded = (id) => gd.items[id]?.equip?.alsoOccupies?.includes('Offhand');
@@ -70,21 +73,26 @@ export function gearUpgrades(gd, { rec, owned, levels, bank = {}, food = null, s
       delete trial.Ammo;
       if (twoHanded(id)) delete trial.Offhand;
       if (eq.type === 'Offhand' && twoHanded(trial.Weapon)) continue;
-      const r = scoreGear(gd, { style, gear: Object.values(trial), owned: new Map([...owned, [id, 1e6]]), levels, bank, enemy, area: g.area, food, skill });
+      // Ammo is scored on its own, as if you had it: getting an hour's worth is its source's time.
+      const ammo = eq.type === 'Ammo';
+      const free = ammo && supply ? { ...supply, cost: (wants) => supply.cost(wants.filter((w) => w.item !== id)) } : supply;
+      const r = scoreGear(gd, { style, gear: Object.values(trial), owned: ammo ? new Map([[id, 1e6]]) : new Map([...owned, [id, 1e6]]), levels, bank, enemy, area: g.area, food, skill, supply: free });
       if (!r || r.result.risky) continue;
-      const gain = xpOf(r.result, skill) - base;
+      // r.score is the XP it keeps (risky fights are skipped above).
+      const ref = kept;
+      const gain = r.score - ref;
       const damageCut = g.result.hpLossPerHour > 0 ? 1 - r.result.hpLossPerHour / g.result.hpLossPerHour : 0;
       // Less damage only counts when it costs (almost) no XP; slower-but-safer is a trade, not an upgrade.
-      const worth = Math.max(gain / base / MIN_GAIN, gain >= -base * 0.005 ? damageCut / MIN_DAMAGE_CUT : 0);
-      const small = gain / base >= MIN_QUICK_GAIN || (gain >= -base * 0.005 && damageCut >= MIN_QUICK_CUT);
-      if (!best || worth > best.worth) best = { slot: slot.id, gain, damageCut, worth, small, result: r.result };
+      const worth = Math.max(gain / ref / MIN_GAIN, gain >= -ref * 0.005 ? damageCut / MIN_DAMAGE_CUT : 0);
+      const small = gain / ref >= MIN_QUICK_GAIN || (gain >= -ref * 0.005 && damageCut >= MIN_QUICK_CUT);
+      if (!best || worth > best.worth) best = { slot: slot.id, gain, share: gain / ref, damageCut, worth, small, result: r.result };
     }
     if (!best || (best.worth < 1 && !best.small)) continue;
 
     // How to get it. Ammo is timed for an hour's worth.
     const qty = eq.type === 'Ammo' ? Math.max(1, Math.ceil(best.result.ammoPerHour ?? 1)) : 1;
     const sources = have ? [{ type: 'own', hours: 0 }] : upgradeSources(gd, id, qty, { levels, purchased, wallet, fightsByEnemy, itemUpgrades });
-    rows.push({ item: id, slot: best.slot, replaces: g.slots[best.slot] ?? null, gain: best.gain, gainShare: best.gain / base, damageCut: best.damageCut, worth: best.worth, qty, sources, wear,
+    rows.push({ item: id, slot: best.slot, replaces: g.slots[best.slot] ?? null, gain: best.gain, gainShare: best.share, damageCut: best.damageCut, worth: best.worth, qty, sources, wear,
       why: { enemy: g.enemy.name, before: fightNumbers(g.result), after: fightNumbers(best.result) } });
   }
   return finish(gd, rows, { levels, stock, index, timeTo, wallet });
@@ -171,9 +179,34 @@ function finish(gd, rows, { levels, stock, index, timeTo, wallet }) {
     else if (Number.isFinite(levelHours)) soon.push(out);
   }
   // Most gain for the time it takes (anything under 5 minutes counts as 5), so quick wins come first.
-  ready.sort((a, b) => b.worth / ((b.source.hours ?? 0) + 1 / 12) - a.worth / ((a.source.hours ?? 0) + 1 / 12));
-  soon.sort((a, b) => a.levelHours - b.levelHours || b.worth - a.worth);
-  return { ready, soon };
+  const quick = notBeaten(oneOfEach(ready));
+  const later = notBeaten(oneOfEach(soon), quick);
+  quick.sort((a, b) => b.worth / ((b.source.hours ?? 0) + 1 / 12) - a.worth / ((a.source.hours ?? 0) + 1 / 12));
+  later.sort((a, b) => a.levelHours - b.levelHours || b.worth - a.worth);
+  return { ready: quick, soon: later };
+}
+
+// Items that do exactly the same in the same slot (each element's Wizard Robes (u) for an Air spell) are
+// listed once: the one made from what that slot holds now, else the quickest to get.
+// Leaves out a swap that another for the same slot beats on XP and damage and is no slower to get
+// (four Mystic wands, when the one you have is the best of them). `also`: rows that can beat these too.
+function notBeaten(rows, also = []) {
+  const time = (r) => (r.source.hours ?? 0) + (r.levelHours ?? 0);
+  const beats = (o, r) => o !== r && o.slot === r.slot && o.gainShare >= r.gainShare && o.damageCut >= r.damageCut && time(o) <= time(r);
+  return rows.filter((r) => r.slot == null || ![...rows, ...also].some((o) => beats(o, r)));
+}
+
+function oneOfEach(rows) {
+  const same = (a, b) => a.slot === b.slot && Math.abs(a.gainShare - b.gainShare) < 0.001 && Math.abs(a.damageCut - b.damageCut) < 0.005;
+  const fromWorn = (r) => r.source.type === 'upgrade' && r.source.upgrade.costs.items.some((c) => c.item === r.replaces);
+  const hours = (r) => (r.source.hours ?? 0) + (r.levelHours ?? 0);
+  const out = [];
+  for (const row of rows) {
+    const i = row.slot == null ? -1 : out.findIndex((o) => same(o, row));
+    if (i < 0) out.push(row);
+    else if (fromWorn(row) > fromWorn(out[i]) || (fromWorn(row) === fromWorn(out[i]) && hours(row) < hours(out[i]))) out[i] = row;
+  }
+  return out;
 }
 
 // Time to make qty of an item: the crafting, plus gathering or making any materials you're short of.

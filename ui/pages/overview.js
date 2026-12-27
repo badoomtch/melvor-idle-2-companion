@@ -5,7 +5,7 @@ import { currentFight } from '/engine/current-fight.js';
 import { currentSupplies, stockUp } from '/engine/supplies.js';
 import { ago, badge, duration, esc, exact, gp, num, pct } from '/ui/format.js';
 import { awaySummary } from './away-summary.js';
-import { bestFightFor, secs, styleOptions } from './combat.js';
+import { bestFightFor, keptXp, secs, styleOptions } from './combat.js';
 import { card, gatherStep, itemLink, later, memo, methodLink, noSaveCard, pageHead, saveKey, signed, skillName, stat } from './shared.js';
 import { toolUpgradeNote } from './toolbelt-ui.js';
 
@@ -43,11 +43,17 @@ function fightCard(ctx, f) {
   const toNext = rate > 0 && level < gd.levelCap ? gd.xp.levelProgress(ctx.xp[f.skill], gd.levelCap).xpForNext / rate : null;
   const next = toNext != null ? `<p class="small">${esc(skillName(ctx, f.skill))} ${level + 1} in about ${duration(toNext)}${ctx.measured?.[f.skill] ? ' at your measured rate' : ''}.</p>` : '';
   const risk = r.risky ? `<div class="verdict warn"><strong>This fight could kill you.</strong>About every ${duration(r.hoursToDeath)} with this gear and food. <a href="#/combat">See safer gear</a></div>` : '';
-  const best = styleOptions(ctx, { target: f.enemy }).filter((x) => x.xp > 0).sort((a, b) => b.xp - a.xp)[0];
+  // Both counting the time to make the runes and ammo an hour uses beyond your bank.
+  const best = styleOptions(ctx, { target: f.enemy }).filter((x) => x.kept > 0).sort((a, b) => b.kept - a.kept)[0];
+  const mine = keptXp(ctx, f, null);
   let verdict = '';
-  if (best && best.xp > r.combatXpPerHour * 1.05) {
+  if (best && best.kept > mine * 1.05) {
     const what = best.style === f.style ? `Your best ${f.style.toLowerCase()} gear` : `${best.style} with your best gear`;
-    verdict = `<div class="verdict warn"><strong>${what} gives ${pct(best.xp / r.combatXpPerHour - 1, 0)} more XP here.</strong>${num(best.xp)} XP/h against your ${num(r.combatXpPerHour)}. <a href="#/combat">See what to change</a></div>`;
+    const made = mine < r.combatXpPerHour * 0.99 || best.kept < best.xp * 0.99 ? ', counting the time to make the runes and ammo you\'d run out of' : '';
+    // A fight whose runes or ammo nothing you can do makes keeps only a sliver of its XP: say so plainly.
+    verdict = mine < r.combatXpPerHour * 1e-3
+      ? `<div class="verdict warn"><strong>You'll run out of runes or ammo here, and nothing you can do yet makes more.</strong>${what} gives ${num(best.kept)} XP/h you can keep up. <a href="#/combat">See what to change</a></div>`
+      : `<div class="verdict warn"><strong>${what} gives ${pct(best.kept / mine - 1, 0)} more XP here.</strong>${num(best.kept)} XP/h against your ${num(mine)}${made}. <a href="#/combat">See what to change</a></div>`;
   } else if (best) {
     verdict = `<div class="verdict good"><strong>Your best setup for ${esc(f.enemy.name)}.</strong>No style or gear you own does clearly better here.</div>`;
   }

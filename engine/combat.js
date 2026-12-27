@@ -594,6 +594,11 @@ export function buildPlayer(gd, { gear, stance, spell = null, imbuement = null, 
   const saved = (stats, stat) => total((gd.playerBonuses ?? []).filter((b) => b.stats === stats && b.stat === stat && !b.scope));
   // Chances to keep supplies: ammo for its type, runes for the spell's element (PlayerComponent, MagicSpellsComponent).
   const keep = (stats, name, match) => clamp(total(mods.filter((m) => m.stat === name && match(m))) + saved(stats, name), 0, 1);
+  // Each rune a cast costs, less flat cuts for that rune (a battlewand's, a set's), never below 1 (MagicSpellStats.ModifyRuneCosts).
+  const runeCosts = (s) => (s?.runes ?? []).map((r) => {
+    const cut = total(mods.filter((m) => m.stat === 'FlatRuneCost' && (!m.rune || m.rune === r.item) && (!m.spell || m.spell === s.id) && (!m.element || m.element === s.element)));
+    return { item: r.item, qty: Math.max(r.qty + Math.trunc(cut), 1) };
+  });
   const accuracyRating = rating(levelSum(style.accuracyLevels, lv), stats[st.accuracyStat]);
   const accuracyWith = (extra = 0) => Math.max(Math.trunc(Math.floor(accuracyRating * (1 + mod('PercentAccuracyRating') + extra)) * dark), 1);
   const intervalWith = (extra = 0) => Math.max(Math.floor((stats[style.intervalStat] ?? 4000) * (1 + mod('PercentAttackInterval') + extra) + mod('FlatAttackInterval')), 250);
@@ -639,6 +644,7 @@ export function buildPlayer(gd, { gear, stance, spell = null, imbuement = null, 
     damageDealt: mod('PercentDamageDealt'),
     healingPercent: mod('PercentHealing') + saved('CombatFood', 'PercentHealing'),
     spawn: { percent: mod('PercentSpawnInterval') + saved('CombatAction', 'PercentSpawnInterval'), flat: mod('FlatSpawnInterval') + saved('CombatAction', 'FlatSpawnInterval') },
+    runeCosts: { spell: runeCosts(spellUsed), imbuement: runeCosts(imbuementUsed) },
     keep: {
       ammo: keep('AmmoConsumption', 'AmmoPreservationChance', (m) => !m.ammoType || m.ammoType === weapon.ammo),
       runes: keep('MagicSpell', 'RunePreservationChance', (m) => !m.element || m.element === spellUsed?.element),
@@ -2102,9 +2108,9 @@ export function fight(gd, p, e, { food = null, prayers = gd.player?.prayers ?? [
   const lootPerHour = loot.totalValue * f.killsPerHour;
   // Ammo goes with every hit, a special attack's too, and runes each turn, unless kept (PlayerComponent.OnAttack, MagicSpellsComponent).
   const ammoPerHour = p.ammoId ? f.attacksPerHour * f.hitsPerTurn * (1 - (p.keep?.ammo ?? 0)) : 0;
-  const runesPerHour = p.spell ? p.spell.runes.map((r) => ({ item: r.item, perHour: r.qty * f.attacksPerHour * (1 - (p.keep?.runes ?? 0)) })) : [];
+  const runesPerHour = p.spell ? (p.runeCosts?.spell ?? p.spell.runes).map((r) => ({ item: r.item, perHour: r.qty * f.attacksPerHour * (1 - (p.keep?.runes ?? 0)) })) : [];
   // The imbuement's runes go every turn too (PlayerComponent.OnAttackTurnStarted), unless kept.
-  for (const r of p.imbuement?.runes ?? []) {
+  for (const r of p.runeCosts?.imbuement ?? p.imbuement?.runes ?? []) {
     const perHour = r.qty * f.attacksPerHour * (1 - (p.keep?.imbuementRunes ?? 0));
     const same = runesPerHour.find((x) => x.item === r.item);
     if (same) same.perHour += perHour;
@@ -2349,10 +2355,29 @@ function pickSpell(gd, best, levels, enemy, area, food, skill, supply) {
   return best;
 }
 
+// -1 when `a` is clearly less than `b` (by more than half a percent), 1 when clearly more, else 0.
+const clearly = (a, b) => {
+  const tol = 0.005 * Math.max(Math.abs(a), Math.abs(b));
+  return a < b - tol ? -1 : a > b + tol ? 1 : 0;
+};
+const usedPerHour = (r) => r.runesPerHour.reduce((s, x) => s + x.perHour, 0) + (r.ammoPerHour ?? 0);
+
+// Whether gear scoring `r` beats `best`: more XP (by over 0.1%); at the same XP, less damage taken (less
+// food eaten), then fewer runes and ammo used up (a set's rune saving). Otherwise what you have stays.
+export function gearBeats(r, best) {
+  if (r.score > best.score * 1.001) return true;
+  if (r.score < best.score * 0.999) return false;
+  const hurt = clearly(r.result.hpLossPerHour ?? 0, best.result.hpLossPerHour ?? 0);
+  if (hurt) return hurt < 0;
+  return clearly(usedPerHour(r.result), usedPerHour(best.result)) < 0;
+}
+
 /**
- * Best gear you own for one style against one enemy: tries each owned item slot by slot and keeps
- * whatever gives the most combat XP per hour without letting the enemy one-hit you. With `supply`
- * (sustainedXp), XP counts the time to get the runes and ammo it uses, and the spell is picked that way.
+ * Best gear you own for one style against one enemy: tries each owned item slot by slot, and each
+ * equipment set you own enough of whole (a set bonus needs several pieces at once), and keeps whatever
+ * gives the most combat XP per hour without letting the enemy one-hit you; at the same XP, whatever
+ * takes less damage, then uses fewer runes and ammo (gearBeats). With `supply` (sustainedXp), XP counts
+ * the time to get the runes and ammo it uses, and the spell is picked that way.
  */
 export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = null, food = null, start = [], skill = null, imbuement = null, supply = null }) {
   const e = buildEnemy(gd, enemy);
@@ -2389,6 +2414,23 @@ export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = nul
     best = evaluate(current);
     if (!best) return null;
   }
+  // Each equipment set you own enough wearable pieces of for its bonus, as slot assignments.
+  const sets = [];
+  for (const set of gd.combat.sets ?? []) {
+    const pieces = {};
+    for (const id of set.items) {
+      const slot = slots.find((s) => s !== 'Weapon' && !pieces[s] && bySlot[s].includes(id));
+      if (slot) pieces[slot] = id;
+    }
+    const need = Math.min(...set.bonuses.map((b) => b.count));
+    if (Object.keys(pieces).length >= need) sets.push({ pieces, need });
+  }
+  const wearing = (pieces) => Object.entries(pieces).filter(([s, id]) => current[s] === id).length;
+  const keep = (r, trial) => {
+    best = r;
+    for (const k of Object.keys(current)) delete current[k];
+    Object.assign(current, trial);
+  };
   for (let pass = 0; pass < 4; pass++) {
     let changed = false;
     for (const slot of slots) {
@@ -2398,12 +2440,21 @@ export function optimiseGear(gd, { style, owned, levels, bank, enemy, area = nul
         const trial = { ...current, [slot]: id };
         if (slot === 'Weapon' && id && equipOf(gd, id).alsoOccupies?.includes('Offhand')) delete trial.Offhand;
         const r = evaluate(trial, slot === 'Weapon' ? null : best.kit.spell);
-        if (r && (r.score > best.score * 1.001 || (r.score >= best.score * 0.999 && r.result.hpLossPerHour < best.result.hpLossPerHour * 0.98))) {
-          best = r;
-          for (const k of Object.keys(current)) delete current[k];
-          Object.assign(current, trial);
+        if (r && gearBeats(r, best)) {
+          keep(r, trial);
           changed = true;
         }
+      }
+    }
+    for (const { pieces, need } of sets) {
+      const worn = wearing(pieces);
+      if (worn === Object.keys(pieces).length) continue;
+      const trial = { ...current, ...pieces };
+      const r = evaluate(trial, best.kit.spell);
+      // A set whose bonus you already have is finished when that costs nothing (no stray Water robe in Air).
+      if (r && (gearBeats(r, best) || (worn >= need && !gearBeats(best, r)))) {
+        keep(r, trial);
+        changed = true;
       }
     }
     if (!changed) break;

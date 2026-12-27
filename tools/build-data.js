@@ -1057,7 +1057,7 @@ const MODELLED_BONUSES = new Set(['PercentMaxHit', 'FlatMaxHit', 'FlatPowerRatin
 // Other stats the combat model uses: hit chance and immunity (TargetCharacterStats), food healing,
 // time between enemies, the chance to keep ammo, runes, prayer points and food, and Slayer coins.
 const MODELLED_OTHER = new Set(['Target.FlatHitChance', 'Target.ImmunityFrom', 'CombatFood.PercentHealing', 'CombatAction.FlatSpawnInterval', 'CombatAction.PercentSpawnInterval',
-  'AmmoConsumption.AmmoPreservationChance', 'MagicSpell.RunePreservationChance', 'Prayer.CostPreservationChance', 'CombatFood.FoodPreservationChance',
+  'AmmoConsumption.AmmoPreservationChance', 'MagicSpell.RunePreservationChance', 'MagicSpell.FlatRuneCost', 'Prayer.CostPreservationChance', 'CombatFood.FoodPreservationChance',
   'SlayerTasks.PercentRewardCurrency', 'SlayerTasks.FlatRewardCurrency', 'CombatEffect.AvoidanceChance', 'CombatEffect.PercentDamageTaken', 'CombatEffect.EffectLifesteal']);
 // Effects for the rate calculator, without the ones the combat model already counts as mods.
 const notCombatMod = (e) => e.stats !== 'Character' && !MODELLED_OTHER.has(`${e.stats}.${e.stat}`);
@@ -1085,10 +1085,12 @@ function characterMods(bonuses) {
     // Only the Normal damage type exists and every hit uses it, so bonuses for it always count. Rune
     // preservation can be for one element's spells (kept as `element`).
     const runes = m.Stat?.Name === 'RunePreservationChance';
+    // Rune cost cuts are for one rune, and can be for one spell or element (kept as `rune`, `spell`, `element`).
+    const runeCost = m.Stat?.Name === 'FlatRuneCost';
     const type = local(m.Stat?.StatsType);
     // Effect avoidance and effect damage taken can be for one effect (kept as `effect`).
     const forEffect = type === 'CombatEffect';
-    const scoped = ['AttackStance', 'CombatLevel'].some((k) => ctx[k]) || (ctx.Effect && !forEffect) || (ctx.Element && !runes) || (ctx.DamageType && local(ctx.DamageType) !== 'Normal');
+    const scoped = ['AttackStance', 'CombatLevel'].some((k) => ctx[k]) || (ctx.Effect && !forEffect) || (ctx.Element && !runes && !runeCost) || (ctx.DamageType && local(ctx.DamageType) !== 'Normal');
     const when = conditionOf(m.Condition);
     const modelled = type === 'Character' ? MODELLED_BONUSES.has(m.Stat?.Name) : MODELLED_OTHER.has(`${type}.${m.Stat?.Name}`);
     if (modelled && when !== false && !m.Scaling && !scoped) {
@@ -1099,7 +1101,9 @@ function characterMods(bonuses) {
         ...(forEffect && ctx.Effect ? { effect: local(ctx.Effect) } : {}),
         ...(ctx.CombatStyle ? { style: local(ctx.CombatStyle) } : {}),
         ...(ctx.CombatStat ? { combatStat: local(ctx.CombatStat) } : {}),
-        ...(ctx.Element && runes ? { element: local(ctx.Element) } : {}),
+        ...(ctx.Element && (runes || runeCost) ? { element: local(ctx.Element) } : {}),
+        ...(runeCost && ctx.Rune ? { rune: full(ctx.Rune) } : {}),
+        ...(runeCost && ctx.Spell ? { spell: local(ctx.Spell) } : {}),
         ...(ctx.AmmoType ? { ammoType: local(ctx.AmmoType) } : {}),
         ...(local(ctx.Component?.Component) === 'Enemy' ? { onEnemy: true } : {}),
         ...(when ? { when } : {}),

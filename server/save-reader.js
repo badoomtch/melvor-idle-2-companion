@@ -21,7 +21,9 @@ import { defaultXpTable } from '../engine/xp.js';
 // reads, and 31 (Alpha0_11_5_5) changes no layout. 0.11.8 alpha.1 (26 Nov 2026) writes 33: 32
 // (Alpha0_11_7) gives each bank tab an optional icon item, read below; 33 (Alpha0_11_8) adds an area to
 // each enemy's loot history and a mini-map flag at the end of Astrology's action, neither read here.
-export const SaveVersion = { Alpha0_4_4: 1, Localization: 9, Alpha0_8_0: 13, Alpha0_8_3: 15, Alpha0_9_0: 16, Alpha0_11_0: 24, Alpha0_11_1: 25, Alpha0_11_1_1: 26, Alpha0_11_5: 29, Alpha0_11_7: 32, Alpha0_11_8: 33, LatestVerified: 33 };
+// 0.11.9 writes 34 (Alpha0_11_9), checked against a real save the same way: each pet's region gains optional "obtained"
+// info after its goal. Pets are read only for their first field, so nothing here changes.
+export const SaveVersion = { Alpha0_4_4: 1, Localization: 9, Alpha0_8_0: 13, Alpha0_8_3: 15, Alpha0_9_0: 16, Alpha0_11_0: 24, Alpha0_11_1: 25, Alpha0_11_1_1: 26, Alpha0_11_5: 29, Alpha0_11_7: 32, Alpha0_11_8: 33, Alpha0_11_9: 34, LatestVerified: 34 };
 
 export class SaveFormatError extends Error {}
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Updated for Melvor Idle 2 0.11.9 (alpha.7).** Saves from 0.11.9 are checked on a real save: no warnings, every bank item known, and the levels add up to the game's total level.
+  - **Firemaking:** burn Blessed Cores (Smithing 72) and Blessed Iron Cores (Smithing 82) for prayer points and Molten Glass.
+  - **Shop:** a new +50 Bank Slots for one Bank Box.
+  - **Cooking Mastery tasks count the food you make,** not how many times you cook. Soups and sushi make several at a time, so those tasks are much quicker than before.
+  - **Mastery Guild:** "get an item" tasks now say in the game's data that they count the items that skill gives you, which is how the companion already counted them. Thieving gains "Get 1 Miner's Boots" and Attack gains a task.
+  - **Sell prices:** Bank Box, Blessed Core, Blessed Iron Core and Lobster Sandwich sell for more.
+  - **Pictures:** new or redrawn pictures for about 100 enemies and 120 items.
+
+### Fixed
+
+- **Combat gear picks the better armour and finishes sets.** The best gear changed one slot at a time and only swapped a piece for more XP, or for at least 2% less damage. On a real save it put a Water Wizard Robe in with Air Wizard pieces for an Air spell, and kept Adept Wizard Boots over the Air Wizard Boots in the bank. Now:
+  - **At the same XP, the piece that takes less damage wins,** however small the difference, so you eat less food. After that, the gear that uses fewer runes and arrows wins.
+  - **Equipment sets are tried whole,** so a set bonus like the Air Wizard set's 2% rune saving for Air spells is found. A set whose bonus you already have is finished when that costs nothing. On that save, Magic now recommends the full Air Wizard set.
+  - **Upgrades that do the same thing in the same slot are listed once:** the one made from what you're wearing, else the quickest to get. That save listed all four elements' Wizard Robes (u) for an Air set; now it lists the Air one.
+- **The Combat page picks a spell and ammo you can keep using.** It picked the strongest spell you had runes for one cast of. On a real save that was Air Blast, with Air Runes for 1 minute and Chaos Runes for less. Plans have counted what fights use up since 0.4.9; the Combat page now does the same for an hour of fighting:
+  - **Spells and ammo are picked by the XP you keep** once the time to make an hour's runes and ammo beyond your bank is counted. On that save Magic now uses Air Bolt, the spell selected in the game, and Ranged uses the Oak Boomerangs that last 14 hours rather than Sapphire Bolts that last 31 minutes.
+  - **Styles are compared the same way.** The XP/h column counts that making time, with the XP while fighting underneath when it differs. So does the Overview's Right now card.
+  - **Supplies that run out within the hour say what to make:** "For an hour: make 2,379 Air Rune (Runecrafting), about 40 min".
+  - **The spell line says to select the spell in the game** when you have another one selected.
+  - **Upgrades are judged the same way,** so a new staff isn't credited with a stronger spell you couldn't keep casting. An upgrade that another for the same slot beats, and is no quicker to get, is left out. That save listed four Mystic wands; now it lists the Air one.
+- **Wands, staves and the Elemental Wizard sets cut rune costs.** Each takes one rune or more off every cast (never below 1), as in the game, for spells and imbuements. They used to be listed as "not counted". The Air Battlewand makes Air Bolt cost 2 Air Runes instead of 3.
+- **Mastery item tasks are planned only through the skill that counts them.** Prayer's "Get 5,000 Bone" counts bones from fights, but the plan sent you to Hunting. Now it picks a fight. Item tasks behind a higher level are timed from training to that level first, as other tasks already were.
+
 ## 0.4.9
 
 ### Fixed

@@ -5,13 +5,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createGameData } from '../engine/gamedata.js';
 import { fightMethod } from '../engine/fight-method.js';
-import { upgradeSources } from '../engine/gear-upgrades.js';
+import { gearUpgrades, upgradeSources } from '../engine/gear-upgrades.js';
 import { computeRates } from '../engine/rates.js';
 import { describeStep, lockRoute, routeProgress } from '../engine/route-progress.js';
 import { planRoute } from '../engine/route.js';
 import { toolUpgrades } from '../engine/toolbelt-advice.js';
 import { bestSustained, fightSupply, producerIndex, rankSkill } from '../engine/advisor.js';
-import { buildEnemy, scoreGear, sustainedXp } from '../engine/combat.js';
+import { buildEnemy, recommendStyle, scoreGear, sustainedXp } from '../engine/combat.js';
 
 const gd = createGameData(JSON.parse(readFileSync(new URL('../data/companion-data.json', import.meta.url), 'utf8')));
 const ID = (id) => `MelvorBase:${id}`;
@@ -103,6 +103,42 @@ test('the spell for a run: a weaker one whose runes you have beats one you would
     assert.equal(pick(5, false), 'FireBolt', 'without counting supplies: the strongest you have a cast of');
     assert.equal(pick(5, true), 'FireStrike', 'Fire Bolt would need thousands of Chaos Runes made first');
     assert.equal(pick(1e6, true), 'FireBolt', 'with the Chaos Runes in the bank');
+  });
+});
+
+test('the Combat page counts an hour of runes: a spell you can keep casting, and gear upgrades judged the same way', () => {
+  const levels = at(30);
+  const bank = { [ID('FireStaff')]: 1, [ID('FireRune')]: 1e6, [ID('MindRune')]: 1e6, [ID('RuneEssence')]: 1e6, [ID('ChaosRune')]: 5, [ID('Shrimp')]: 1e4 };
+  withSave({ levels, bank }, () => {
+    const owned = new Map([[ID('FireStaff'), 1]]);
+    const index = producerIndex(gd, levels);
+    const recWith = (supply) => recommendStyle(gd, { style: 'Magic', owned, levels, bank, food: ID('Shrimp'), supply });
+    assert.equal(recWith(null).gear.spell.id, 'FireBolt', 'without supplies: 5 Chaos Runes are a cast, so the strongest');
+    const supply = fightSupply(index, bank);
+    const rec = recWith(supply);
+    assert.equal(rec.gear.spell.id, 'FireStrike', 'an hour of Fire Bolt needs hundreds of Chaos Runes made first');
+    // Each swap picks its spell the same way, so a swap isn't credited with Fire Bolt's damage.
+    const up = gearUpgrades(gd, { rec, owned, levels, bank, food: ID('Shrimp'), index, supply, includeOwned: true });
+    const rows = [...up.ready, ...up.soon];
+    assert.ok(rows.length > 0);
+    assert.ok(!rows.some((r) => gd.items[r.item].equip.type === 'Ammo'), 'ammo does nothing for Magic');
+    assert.ok(rows.every((r) => r.gainShare < 0.1), rows.map((r) => `${r.item} ${r.gainShare}`).join(', '));
+  });
+});
+
+test('gear upgrades leave out a swap that another for the same slot beats and is no slower to get', () => {
+  const levels = at(30);
+  // Two wands you own but can't wear yet (Magic 40), each cutting its own rune. Most of an hour's Fire
+  // Runes are in the bank; every Air Rune would have to be made.
+  const bank = { [ID('FireStaff')]: 1, [ID('MysticFireWand')]: 1, [ID('MysticAirWand')]: 1, [ID('FireRune')]: 1500, [ID('RuneEssence')]: 1e6, [ID('MindRune')]: 1e6, [ID('ChaosRune')]: 1e6, [ID('Shrimp')]: 1e4 };
+  withSave({ levels, bank }, () => {
+    const owned = new Map([[ID('FireStaff'), 1], [ID('MysticFireWand'), 1], [ID('MysticAirWand'), 1]]);
+    const index = producerIndex(gd, levels);
+    const supply = fightSupply(index, bank);
+    const rec = recommendStyle(gd, { style: 'Magic', owned, levels, bank, food: ID('Shrimp'), supply });
+    const up = gearUpgrades(gd, { rec, owned, levels, bank, food: ID('Shrimp'), index, supply, includeOwned: true, xp: xpAt(levels), combatXp: { Magic: 10_000 } });
+    const wands = [...up.ready, ...up.soon].filter((r) => /Mystic\w+Wand/.test(r.item));
+    assert.deepEqual(wands.map((r) => r.item), [ID('MysticFireWand')], 'the Air one gains less and is no quicker to get');
   });
 });
 
